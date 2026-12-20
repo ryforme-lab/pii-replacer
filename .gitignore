@@ -1,0 +1,10 @@
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+# 動作確認で作ったファイル（実データを誤って入れないため）
+*_偽名.xlsx
+*_偽名.docx
+/work/
+/private/
+__pycache__/

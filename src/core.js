@@ -106,9 +106,12 @@ const PZ = (() => {
       this.reserved = new Set(); this.shortage = 0;
       this.codes = new Map();     // 元の名前 -> 人物0001
       this.removed = new Map();   // 消した・置き換えた元の値 -> 種類（残っていないかの確認だけに使う）
+      this.shortIds = new Set();  // 番号の列で置き換えた4〜5文字の番号（残っていないかの確認だけに使う。「確認が必要」として知らせる）
     }
     // 6文字未満は誤検知が多いので覚えない。ただし暗証番号などの列で消した値は4文字から覚える（前後が英数字でない一致だけを探す）
     noteRemoved(v, kind) { v = String(v == null ? '' : v).trim(); if (v.length >= (HIGH_RISK.has(kind) ? 4 : 6) && !this.removed.has(v)) this.removed.set(v, kind); }
+    // 番号の列で分かっている短い番号（4〜5文字）は別に覚える。金額や日付と重なることがあるので、自動では消さず「確認が必要」として知らせる
+    noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && /[0-9０-９]/.test(v) && /^[0-9０-９A-Za-zＡ-Ｚａ-ｚ\-_‐－ー]+$/.test(v)) this.shortIds.add(v); }
     codeFor(key) {
       let c = this.codes.get(key);
       if (!c) { c = '人物' + String(this.codes.size + 1).padStart(4, '0'); this.codes.set(key, c); }
@@ -161,7 +164,12 @@ const PZ = (() => {
         const zero = digits[0] === '0';
         const dd = this.pickDigits(digits.length, () => [...digits].map((c, k) => k === 0 ? (zero ? '0' : randDigit(this.rng, 1)) : randDigit(this.rng)).join(''), 'i', digits, c => (c[0] === '0') === zero);
         d = renderDigits(t, dd, 0);
-      } else d = 'ID' + String(++this.idN).padStart(5, '0');
+      } else {
+        // 決まった形でない番号は「ID00001」のような連番にする。元の番号（どのファイルでも）や作った番号と同じ数字の並びは使わない
+        let dd;
+        for (let i = 0; i < 1e6; i++) { dd = String(++this.idN).padStart(5, '0'); if (!this.reserved.has(dd) && !this.dummyUsed.has('i' + dd)) break; }
+        this.dummyUsed.add('i' + dd); d = 'ID' + dd;
+      }
       this.dummy.set(key, d);
       return d;
     }
@@ -268,7 +276,8 @@ const PZ = (() => {
   function replaceText(S, matcher, session, opts) { return applyReps(S, findReplacements(S, matcher, session, opts)); }
   // 書式などで分かれた文字列（parts）をつなげて置き換え、結果を元の区切りに戻す。
   // 区切りをまたぐ置き換えは、最初の区切りに新しい値を入れ、残りの区切りからは元の文字を取り除く
-  function spreadReps(parts, reps) {
+  // even：区切りをまたぐ置き換えの文字を、元の文字数の割合で各区切りに配る（印刷のヘッダーの &B などの書式の位置を保つ）
+  function spreadReps(parts, reps, even) {
     const starts = []; let p = 0;
     for (const s of parts) { starts.push(p); p += s.length; }
     const out = parts.slice();
@@ -278,7 +287,15 @@ const PZ = (() => {
       const i = find(r.from, false), j = find(r.to, true);
       if (i < 0 || j < 0) continue;
       if (i === j) out[i] = out[i].slice(0, r.from - starts[i]) + r.rep + out[i].slice(r.to - starts[i]);
-      else {
+      else if (even) {
+        const total = r.to - r.from, rep = String(r.rep); let done = 0;
+        for (let k = i; k <= j; k++) {
+          const a = Math.max(r.from, starts[k]), b = Math.min(r.to, starts[k] + parts[k].length);
+          const from = Math.round(done / total * rep.length); done += b - a;
+          const piece = k === j ? rep.slice(from) : rep.slice(from, Math.round(done / total * rep.length));
+          out[k] = (k === i ? out[k].slice(0, r.from - starts[k]) : '') + piece + (k === j ? out[k].slice(r.to - starts[k]) : '');
+        }
+      } else {
         out[i] = out[i].slice(0, r.from - starts[i]) + r.rep;
         for (let k = i + 1; k < j; k++) out[k] = '';
         out[j] = out[j].slice(r.to - starts[j]);
@@ -1195,13 +1212,15 @@ const PZ = (() => {
     if (opts && opts.textNames) collectTextNames(model, session);
   }
   // 画面に出す名前（シート名・見出しなど）に、電話番号などの名前以外の個人情報が入っていないか
-  let riskySession = null;
+  // 判定のためだけの一時的な対応表を呼び出しごとに作り、見つけた値をあとに残さない
   function riskyText(s, session) {
     s = String(s || ''); if (!s) return false;
-    riskySession = riskySession || new Session(() => 0.5);
     const kinds = {}; for (const k of TEXT_KINDS) if (k !== 'name') kinds[k] = 'clear';
-    if (scrubReps(s, riskySession, kinds, {}).length) return true;
-    if (session) for (const [v, kind] of session.removed) if (kind !== 'name' && v.length >= 4 && s.includes(v)) return true;
+    if (scrubReps(s, new Session(() => 0.5), kinds, {}).length) return true;
+    if (session) {
+      for (const [v, kind] of session.removed) if (kind !== 'name' && v.length >= 4 && s.includes(v)) return true;
+      for (const v of session.shortIds || []) if (s.includes(v)) return true;
+    }
     return false;
   }
   // 元の番号を先に集める：別の人の番号や、あとで読むファイルの番号とダミーが同じにならないようにする
@@ -1404,7 +1423,7 @@ const PZ = (() => {
       if (!g.length) continue;
       const parts = g.map(k => toks[k].text), reps = repsFn(parts.join(''));
       if (!reps.length) continue;
-      spreadReps(parts, reps).forEach((t, n) => { toks[g[n]].text = t; });
+      spreadReps(parts, reps, true).forEach((t, n) => { toks[g[n]].text = t; });
     }
     return toks.map(t => t.code != null ? t.code : t.text.replace(/&/g, '&&')).join('');
   }
@@ -1594,6 +1613,7 @@ const PZ = (() => {
           const v = text(row, c.col); if (!String(v).trim()) continue;
           const num = isNumCell(cell);
           if (c.action === 'dummy') {
+            if (c.role === 'id') session.noteShortId(v);
             const out = c.role === 'email' ? session.dummyEmail(v) : c.role === 'phone' ? session.dummyPhone(v) : session.dummyId(v);
             if (num && /^[1-9]\d{0,14}$/.test(out)) { cell.newRaw = numCell(cell.ref, cell.s, out); row.dirty = true; }
             else setText(row, c.col, out);
@@ -1613,6 +1633,7 @@ const PZ = (() => {
         for (const c of cfg.filter(c => c.action === 'clear')) {
           const cell = getCell(row, c.col); if (!cell || cell.newRaw) continue;
           if (!['org', 'position', 'date', 'gender', 'none', 'text'].includes(c.role)) session.noteRemoved(text(row, c.col), c.role);
+          if (c.role === 'id') session.noteShortId(text(row, c.col));
           if (clearCell(row, c.col)) report.cleared++;
         }
       }
@@ -1975,6 +1996,12 @@ const PZ = (() => {
       pats.push(key.length < 6 ? '(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' + escRe(v) + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' : escRe(v));
       const dk = digitKey(v); if (dk.length >= min && /^[\d\s()+\-ー－−（）]+$/.test(v.normalize('NFKC'))) numInfo.set(dk, { kind, name: '' });
     }
+    // 番号の列で分かっている短い番号：前後が英数字でない一致だけを「確認が必要」（soft）として数える
+    for (const v of session.shortIds || []) {
+      const key = stripSp(v); if (look.has(key)) continue;
+      look.set(key, { kind: 'id', name: '', soft: true });
+      pats.push('(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' + escRe(v) + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])');
+    }
     if (!pats.length) return [];
     pats.sort((a, b) => b.length - a.length);
     const res = [];
@@ -1985,7 +2012,7 @@ const PZ = (() => {
     const attrText = x => { const a = []; x.replace(/<[^>]+>/g, t => { t.replace(/="([^"]*)"/g, (m, v) => { a.push(unesc(v)); return m; }); return t; }); return a.join('\n'); };
     const addHit = (loc, info, key) => {
       const id = loc.path + '\u0000' + loc.where + '\u0000' + key;
-      const h = hits.get(id) || Object.assign({ kind: info.kind, name: info.name, count: 0 }, loc);
+      const h = hits.get(id) || Object.assign({ kind: info.kind, name: info.name, count: 0 }, info.soft ? { soft: true } : {}, loc);
       h.count++; hits.set(id, h);
     };
     // 作った偽名・ダミーの一部が、たまたま元の名前や番号と同じになったものは残りとして数えない（偽名全体が元の名前と同じときは数える）

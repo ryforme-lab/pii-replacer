@@ -95,7 +95,7 @@ test('高3：電話番号が別の列の文中にもあると、列の順番に�
 });
 
 test('高7：見出しのないCSVも全員を置き換え、引用符の中のタブがあってもカンマ区切りと判断する', { skip }, async () => {
-  let r = await flow([{ name: '架空.csv', data: utf8('山田 太郎,0455550001,総務課\n鈴木 花子,0455550002,企画課\n高橋 一郎,0455550003,情報課\n') }]);
+  let r = await flow([{ name: '架空.csv', data: utf8('山田 太郎,0120555001,総務課\n鈴木 花子,0120555002,企画課\n高橋 一郎,0120555003,情報課\n') }]);
   let out = new TextDecoder().decode(r.out);
   assert.equal(out.split('\n').filter(Boolean).length, 3, '1行目もデータとして残す');
   assert.ok(!/山田|鈴木|高橋/.test(out), '3人とも置き換える');

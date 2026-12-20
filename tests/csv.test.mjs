@@ -54,7 +54,7 @@ test('Shift_JIS のまま書き出し、改行・引用符・先頭の0・変え
   assert.equal(model.csv.encoding, 'shift_jis');
   assert.equal(rows.length, 5);
   // 名前だけ変わり、電話・郵便番号・社員番号は先頭の0を含めてそのまま
-  assert.equal(rows[2][4], '0455550001');
+  assert.equal(rows[2][4], '0120555001');
   assert.equal(rows[2][6], '00123');
   assert.equal(rows[3][4], '090-0555-0002');
   assert.equal(rows[4][6], '00789');

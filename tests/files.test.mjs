@@ -4,18 +4,17 @@ import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadPZ, seeded, fixture, textOf } from './load.mjs';
+import { loadPZ, seeded, fixture, textOf, PYTHON, PY_ENV } from './load.mjs';
 
 const PZ = loadPZ();
 const REAL = ['山田太郎', '鈴木花子', '高橋一郎', '田中美咲', '伊藤健太', '渡辺恵子', '中村誠', '加藤陽子', '小林直樹'];
 const noSpace = s => s.replace(/[ \u3000]/g, '');
 const tmp = mkdtempSync(join(tmpdir(), 'pz-'));
 
-// python3 と openpyxl / python-docx があれば、出来たファイルが開けるか確かめる
+// Python（python3 または python）と openpyxl / python-docx があれば、出来たファイルが開けるか確かめる
 function pyCheck(script, file) {
-  const probe = spawnSync('python3', ['-c', 'import openpyxl, docx'], { encoding: 'utf8' });
-  if (probe.status !== 0) return null;
-  const r = spawnSync('python3', ['-I', '-c', script, file], { encoding: 'utf8' });
+  if (!PYTHON) return null;
+  const r = spawnSync(PYTHON, ['-I', '-c', script, file], { encoding: 'utf8', env: PY_ENV });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout);
 }

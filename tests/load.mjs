@@ -32,3 +32,13 @@ export function seeded(seed = 1) {
 }
 export const fixture = name => readFileSync(join(root, 'tests', 'fixtures', name));
 export const textOf = (PZ, entries) => entries.filter(e => /\.xml$/.test(e.name)).map(e => PZ.dec(e.data)).join('\n');
+// Office ファイルを読み直す確認用の Python：Windows では python、ほかでは python3 のことが多い。出力は UTF-8 にそろえる
+import { spawnSync } from 'node:child_process';
+export const PY_ENV = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+export const PYTHON = (() => {
+  for (const cmd of [process.env.PYTHON, 'python3', 'python'].filter(Boolean)) {
+    const r = spawnSync(cmd, ['-c', 'import openpyxl, docx'], { encoding: 'utf8', env: PY_ENV });
+    if (r.status === 0) return cmd;
+  }
+  return null;
+})();

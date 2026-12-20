@@ -5,7 +5,7 @@ import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadPZ, seeded, fixture, textOf } from './load.mjs';
+import { loadPZ, seeded, fixture, textOf, PYTHON, PY_ENV } from './load.mjs';
 
 const PZ = loadPZ();
 const TODAY = new Date(2026, 11, 20);
@@ -13,9 +13,9 @@ const TODAY = new Date(2026, 11, 20);
 const plain = t => t.replace(/&#x([0-9a-f]+);/gi, (m, n) => String.fromCodePoint(parseInt(n, 16))).replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(+n))
   .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 const tmp = mkdtempSync(join(tmpdir(), 'pz-preset-'));
-const hasPy = spawnSync('python3', ['-c', 'import openpyxl, docx'], { encoding: 'utf8' }).status === 0;
+const hasPy = !!PYTHON;
 function py(script, file) {
-  const r = spawnSync('python3', ['-I', '-c', script, file], { encoding: 'utf8' });
+  const r = spawnSync(PYTHON, ['-I', '-c', script, file], { encoding: 'utf8', env: PY_ENV });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout);
 }

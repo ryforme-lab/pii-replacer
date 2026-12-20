@@ -1,0 +1,3 @@
+# テスト用のCSV・TSVは改行コードや文字コードもテストの対象なので、チェックアウト時に変換しない
+tests/fixtures/*.csv -text
+tests/fixtures/*.tsv -text

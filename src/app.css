@@ -235,10 +235,12 @@ td.target{outline:3px solid var(--blue);outline-offset:-3px}
 .savehint:empty{display:none}
 /* 手順3の下の操作帯：本文に重ならないよう不透明にし、本文の末尾に操作帯分の余白をとる */
 .narrow .actions{background:white}
-@media(max-width:950px){
+/* 幅の狭い画面と、高さの低い画面（1366×650 など）では、保存のボタンを常に画面内に出す */
+@media(max-width:950px),(max-height:760px){
  .narrow .actions{position:sticky;bottom:0;z-index:3;padding:10px 0;border-top:1px solid var(--line);background:white;box-shadow:0 -4px 10px #19395610}
  .narrow{padding-bottom:12px}
 }
 @media(max-width:700px){.narrow .actions{position:static;box-shadow:none}.savehint{display:none}}
 /* 高さの低い画面：読み込み画面の余白を詰め、下のボタンを画面内に収める */
 @media (max-height:720px){.narrow .drop{padding:26px 24px;gap:8px}.narrow{gap:10px}}
+.check.ack{margin-top:8px;font-size:14px}

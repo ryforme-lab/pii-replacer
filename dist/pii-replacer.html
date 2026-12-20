@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;connect-src 'none';form-action 'none';base-uri 'none'">
-<meta name="version" content="0.4.4">
+<meta name="version" content="0.4.5">
 <title>個人情報置き換えツール</title>
 <style>
 /*!
-個人情報置き換えツール（pii-replacer） 0.4.4
+個人情報置き換えツール（pii-replacer） 0.4.5
 MIT License
 
 Copyright (c) 2026 ryuforme-lab
@@ -268,13 +268,15 @@ td.target{outline:3px solid var(--blue);outline-offset:-3px}
 .savehint:empty{display:none}
 /* 手順3の下の操作帯：本文に重ならないよう不透明にし、本文の末尾に操作帯分の余白をとる */
 .narrow .actions{background:white}
-@media(max-width:950px){
+/* 幅の狭い画面と、高さの低い画面（1366×650 など）では、保存のボタンを常に画面内に出す */
+@media(max-width:950px),(max-height:760px){
  .narrow .actions{position:sticky;bottom:0;z-index:3;padding:10px 0;border-top:1px solid var(--line);background:white;box-shadow:0 -4px 10px #19395610}
  .narrow{padding-bottom:12px}
 }
 @media(max-width:700px){.narrow .actions{position:static;box-shadow:none}.savehint{display:none}}
 /* 高さの低い画面：読み込み画面の余白を詰め、下のボタンを画面内に収める */
 @media (max-height:720px){.narrow .drop{padding:26px 24px;gap:8px}.narrow{gap:10px}}
+.check.ack{margin-top:8px;font-size:14px}
 
 </style>
 </head>
@@ -402,9 +404,12 @@ const PZ = (() => {
       this.reserved = new Set(); this.shortage = 0;
       this.codes = new Map();     // 元の名前 -> 人物0001
       this.removed = new Map();   // 消した・置き換えた元の値 -> 種類（残っていないかの確認だけに使う）
+      this.shortIds = new Set();  // 番号の列で置き換えた4〜5文字の番号（残っていないかの確認だけに使う。「確認が必要」として知らせる）
     }
     // 6文字未満は誤検知が多いので覚えない。ただし暗証番号などの列で消した値は4文字から覚える（前後が英数字でない一致だけを探す）
     noteRemoved(v, kind) { v = String(v == null ? '' : v).trim(); if (v.length >= (HIGH_RISK.has(kind) ? 4 : 6) && !this.removed.has(v)) this.removed.set(v, kind); }
+    // 番号の列で分かっている短い番号（4〜5文字）は別に覚える。金額や日付と重なることがあるので、自動では消さず「確認が必要」として知らせる
+    noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && /[0-9０-９]/.test(v) && /^[0-9０-９A-Za-zＡ-Ｚａ-ｚ\-_‐－ー]+$/.test(v)) this.shortIds.add(v); }
     codeFor(key) {
       let c = this.codes.get(key);
       if (!c) { c = '人物' + String(this.codes.size + 1).padStart(4, '0'); this.codes.set(key, c); }
@@ -457,7 +462,12 @@ const PZ = (() => {
         const zero = digits[0] === '0';
         const dd = this.pickDigits(digits.length, () => [...digits].map((c, k) => k === 0 ? (zero ? '0' : randDigit(this.rng, 1)) : randDigit(this.rng)).join(''), 'i', digits, c => (c[0] === '0') === zero);
         d = renderDigits(t, dd, 0);
-      } else d = 'ID' + String(++this.idN).padStart(5, '0');
+      } else {
+        // 決まった形でない番号は「ID00001」のような連番にする。元の番号（どのファイルでも）や作った番号と同じ数字の並びは使わない
+        let dd;
+        for (let i = 0; i < 1e6; i++) { dd = String(++this.idN).padStart(5, '0'); if (!this.reserved.has(dd) && !this.dummyUsed.has('i' + dd)) break; }
+        this.dummyUsed.add('i' + dd); d = 'ID' + dd;
+      }
       this.dummy.set(key, d);
       return d;
     }
@@ -564,7 +574,8 @@ const PZ = (() => {
   function replaceText(S, matcher, session, opts) { return applyReps(S, findReplacements(S, matcher, session, opts)); }
   // 書式などで分かれた文字列（parts）をつなげて置き換え、結果を元の区切りに戻す。
   // 区切りをまたぐ置き換えは、最初の区切りに新しい値を入れ、残りの区切りからは元の文字を取り除く
-  function spreadReps(parts, reps) {
+  // even：区切りをまたぐ置き換えの文字を、元の文字数の割合で各区切りに配る（印刷のヘッダーの &B などの書式の位置を保つ）
+  function spreadReps(parts, reps, even) {
     const starts = []; let p = 0;
     for (const s of parts) { starts.push(p); p += s.length; }
     const out = parts.slice();
@@ -574,7 +585,15 @@ const PZ = (() => {
       const i = find(r.from, false), j = find(r.to, true);
       if (i < 0 || j < 0) continue;
       if (i === j) out[i] = out[i].slice(0, r.from - starts[i]) + r.rep + out[i].slice(r.to - starts[i]);
-      else {
+      else if (even) {
+        const total = r.to - r.from, rep = String(r.rep); let done = 0;
+        for (let k = i; k <= j; k++) {
+          const a = Math.max(r.from, starts[k]), b = Math.min(r.to, starts[k] + parts[k].length);
+          const from = Math.round(done / total * rep.length); done += b - a;
+          const piece = k === j ? rep.slice(from) : rep.slice(from, Math.round(done / total * rep.length));
+          out[k] = (k === i ? out[k].slice(0, r.from - starts[k]) : '') + piece + (k === j ? out[k].slice(r.to - starts[k]) : '');
+        }
+      } else {
         out[i] = out[i].slice(0, r.from - starts[i]) + r.rep;
         for (let k = i + 1; k < j; k++) out[k] = '';
         out[j] = out[j].slice(r.to - starts[j]);
@@ -1491,13 +1510,15 @@ const PZ = (() => {
     if (opts && opts.textNames) collectTextNames(model, session);
   }
   // 画面に出す名前（シート名・見出しなど）に、電話番号などの名前以外の個人情報が入っていないか
-  let riskySession = null;
+  // 判定のためだけの一時的な対応表を呼び出しごとに作り、見つけた値をあとに残さない
   function riskyText(s, session) {
     s = String(s || ''); if (!s) return false;
-    riskySession = riskySession || new Session(() => 0.5);
     const kinds = {}; for (const k of TEXT_KINDS) if (k !== 'name') kinds[k] = 'clear';
-    if (scrubReps(s, riskySession, kinds, {}).length) return true;
-    if (session) for (const [v, kind] of session.removed) if (kind !== 'name' && v.length >= 4 && s.includes(v)) return true;
+    if (scrubReps(s, new Session(() => 0.5), kinds, {}).length) return true;
+    if (session) {
+      for (const [v, kind] of session.removed) if (kind !== 'name' && v.length >= 4 && s.includes(v)) return true;
+      for (const v of session.shortIds || []) if (s.includes(v)) return true;
+    }
     return false;
   }
   // 元の番号を先に集める：別の人の番号や、あとで読むファイルの番号とダミーが同じにならないようにする
@@ -1700,7 +1721,7 @@ const PZ = (() => {
       if (!g.length) continue;
       const parts = g.map(k => toks[k].text), reps = repsFn(parts.join(''));
       if (!reps.length) continue;
-      spreadReps(parts, reps).forEach((t, n) => { toks[g[n]].text = t; });
+      spreadReps(parts, reps, true).forEach((t, n) => { toks[g[n]].text = t; });
     }
     return toks.map(t => t.code != null ? t.code : t.text.replace(/&/g, '&&')).join('');
   }
@@ -1890,6 +1911,7 @@ const PZ = (() => {
           const v = text(row, c.col); if (!String(v).trim()) continue;
           const num = isNumCell(cell);
           if (c.action === 'dummy') {
+            if (c.role === 'id') session.noteShortId(v);
             const out = c.role === 'email' ? session.dummyEmail(v) : c.role === 'phone' ? session.dummyPhone(v) : session.dummyId(v);
             if (num && /^[1-9]\d{0,14}$/.test(out)) { cell.newRaw = numCell(cell.ref, cell.s, out); row.dirty = true; }
             else setText(row, c.col, out);
@@ -1909,6 +1931,7 @@ const PZ = (() => {
         for (const c of cfg.filter(c => c.action === 'clear')) {
           const cell = getCell(row, c.col); if (!cell || cell.newRaw) continue;
           if (!['org', 'position', 'date', 'gender', 'none', 'text'].includes(c.role)) session.noteRemoved(text(row, c.col), c.role);
+          if (c.role === 'id') session.noteShortId(text(row, c.col));
           if (clearCell(row, c.col)) report.cleared++;
         }
       }
@@ -2271,6 +2294,12 @@ const PZ = (() => {
       pats.push(key.length < 6 ? '(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' + escRe(v) + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' : escRe(v));
       const dk = digitKey(v); if (dk.length >= min && /^[\d\s()+\-ー－−（）]+$/.test(v.normalize('NFKC'))) numInfo.set(dk, { kind, name: '' });
     }
+    // 番号の列で分かっている短い番号：前後が英数字でない一致だけを「確認が必要」（soft）として数える
+    for (const v of session.shortIds || []) {
+      const key = stripSp(v); if (look.has(key)) continue;
+      look.set(key, { kind: 'id', name: '', soft: true });
+      pats.push('(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' + escRe(v) + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])');
+    }
     if (!pats.length) return [];
     pats.sort((a, b) => b.length - a.length);
     const res = [];
@@ -2281,7 +2310,7 @@ const PZ = (() => {
     const attrText = x => { const a = []; x.replace(/<[^>]+>/g, t => { t.replace(/="([^"]*)"/g, (m, v) => { a.push(unesc(v)); return m; }); return t; }); return a.join('\n'); };
     const addHit = (loc, info, key) => {
       const id = loc.path + '\u0000' + loc.where + '\u0000' + key;
-      const h = hits.get(id) || Object.assign({ kind: info.kind, name: info.name, count: 0 }, loc);
+      const h = hits.get(id) || Object.assign({ kind: info.kind, name: info.name, count: 0 }, info.soft ? { soft: true } : {}, loc);
       h.count++; hits.set(id, h);
     };
     // 作った偽名・ダミーの一部が、たまたま元の名前や番号と同じになったものは残りとして数えない（偽名全体が元の名前と同じときは数える）
@@ -3120,6 +3149,7 @@ const ROUTINE=/^(シート名に名前が入っていれば|自動検出には�
 const sevOf=t=>ROUTINE.test(t)?'info':'check';
 // 画面に出すシート名・見出し。電話番号などが入っているときは「3枚目のシート」「D列」のように出す
 const sheetTag=(sh,i)=>PZ.riskyText(sh.name,state.session)?`${i+1}枚目のシート`:`「${sh.name}」`;
+const fileTag=(f,i)=>PZ.riskyText(f.name,state.session)?`${i+1}件目のファイル`:f.name;
 const colTag=c=>c.header&&!PZ.riskyText(c.header,state.session)?'「'+c.header+'」':c.letter+'列';
 function keepWarnings(file,out){
  const W=warnBox(),k=PZ.textKindsFor(preset());
@@ -3163,11 +3193,12 @@ function warnLines(items){
 }
 // 置き換えたはずの元の値が出力に残っていないか。残っていれば、どこに何があるかを返す
 const KIND_LABEL={name:'名前',phone:'電話番号',email:'メール',address:'住所',postal:'郵便番号',birth:'生年月日',id:'番号',mynumber:'マイナンバー',card:'カード番号',bank:'口座',secret:'パスワードなど',manual:'手で直した値'};
+// 番号の列で分かっている短い番号（soft）は、金額や日付と重なることがあるので「確認が必要」に分ける
 function recheck(entries,session,W,ignore,model){
- const hits=PZ.leakScan(entries,session,ignore,{model});
- if(!hits.length)return [];
- W.add('fix',`置き換えたはずの元の値が、まだ ${hits.length} か所に残っています。下の一覧で場所を確認し、直してください。`);
- return hits;
+ const hits=PZ.leakScan(entries,session,ignore,{model}),hard=hits.filter(h=>!h.soft),soft=hits.filter(h=>h.soft);
+ if(hard.length)W.add('fix',`置き換えたはずの元の値が、まだ ${hard.length} か所に残っています。下の一覧で場所を確認し、直してください。`);
+ if(soft.length)W.add('check',`番号の列の元の番号と同じ数字が、ほかの場所に ${soft.length} か所あります。金額や日付などの一部のこともあるので、下の一覧で確認してください。`);
+ return {hard,soft};
 }
 // 自動では直せない場所の確かめ方
 function howKey(h){
@@ -3193,7 +3224,7 @@ const HOW={
  other:['確かめ方','自動では直せない場所です。元のファイルでその部分を直すか削除してから、もう一度読み込んでください。']
 };
 // 残っている場所の一覧。名前はこの画面だけで見せ、電話などは種類だけを出す。セルなら「このセルを確認」で手順2の該当セルへ移る
-function leaksHtml(hits,fi){
+function leaksHtml(hits,fi,title='残っている場所'){
  if(!hits||!hits.length)return '';
  const kept=[...new Set(hits.filter(h=>h.kept).map(h=>h.sheet+'の'+(/列$/.test(h.col)?h.col:'「'+h.col.replace(/（.*$/,'')+'」列')))];
  const line=h=>{
@@ -3204,7 +3235,7 @@ function leaksHtml(hits,fi){
    return `<li>${esc(h.where)}：${what}${h.count>1?`（${h.count}回）`:''} ${act}</li>`
  };
  const top=hits.slice(0,12),rest=hits.slice(12);
- return `<details class="leaks" open><summary><b>残っている場所（${hits.length}か所）</b></summary>
+ return `<details class="leaks" open><summary><b>${title}（${hits.length}か所）</b></summary>
  ${kept.length?`<p class="sub">「そのまま」にした列（${kept.slice(0,5).map(esc).join('、')}${kept.length>5?' ほか':''}）に同じ値があります。残してよいか、列の扱いを見直してください。</p>`:''}
  <ul class="leaklist">${top.map(line).join('')}</ul>
  ${rest.length?`<details><summary>ほか ${rest.length} か所を表示</summary><ul class="leaklist">${rest.map(line).join('')}</ul></details>`:''}</details>`;
@@ -3233,7 +3264,7 @@ function jumpTo(b){
 class EncodingError extends Error{}
 async function prepareDownload(file,out,session){
  const warnings=keepWarnings(file,out),notes=[];
- let bytes,leaks=[];
+ let bytes,leaks=[],soft=[];
  if(file.model.csv){
    const csv=file.utf8?{...file.model.csv,encoding:'utf-8',bom:true}:file.model.csv;
    const w=PZ.writeCsv(out.entries,{...file.model,csv});
@@ -3253,7 +3284,7 @@ async function prepareDownload(file,out,session){
    // CSV もセルの位置が分かるように、シートの形にして確かめる
    const sh0=file.model.sheets[0],colName=i=>{let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(65+(i-1)%26)+s;return s};
    const sheetXml='<worksheet><sheetData>'+parsed.map((r,ri)=>`<row r="${ri+1}">`+r.fields.map((f,ci)=>`<c r="${colName(ci)}${ri+1}" t="inlineStr"><is><t>${esc(f.v)}</t></is></c>`).join('')+'</row>').join('')+'</sheetData></worksheet>';
-   leaks=recheck([{name:'xl/workbook.xml',data:PZ.enc(`<workbook><sheets><sheet name="${esc(sh0.name)}" r:id="rId1"/></sheets></workbook>`)},{name:'xl/_rels/workbook.xml.rels',data:PZ.enc(`<Relationships><Relationship Id="rId1" Target="${sh0.path.replace(/^xl\//,'')}"/></Relationships>`)},{name:sh0.path,data:PZ.enc(sheetXml)}],session,warnings,null,file.model)
+   ({hard:leaks,soft}=recheck([{name:'xl/workbook.xml',data:PZ.enc(`<workbook><sheets><sheet name="${esc(sh0.name)}" r:id="rId1"/></sheets></workbook>`)},{name:'xl/_rels/workbook.xml.rels',data:PZ.enc(`<Relationships><Relationship Id="rId1" Target="${sh0.path.replace(/^xl\//,'')}"/></Relationships>`)},{name:sh0.path,data:PZ.enc(sheetXml)}],session,warnings,null,file.model))
  }else{
    // Excel は色付きで作ってあるので、色を付けないときはここで塗りだけ外す
    const entries=file.doc||state.mark?out.entries:PZ.unmarkXlsx(out.entries,file.entries,out.report);
@@ -3282,17 +3313,18 @@ async function prepareDownload(file,out,session){
       if(state.mark&&out.report.marked)notes.push(`変更した ${out.report.marked} セルに色を付けました（名前は黄、連絡先は水色など）。`);
    }
    if(file.doc&&state.mark&&out.marked)notes.push(`置き換えた ${out.marked} か所に蛍光ペンを付けました。`);
-   leaks=recheck(check,session,warnings,file.doc?exOf(file):null,file.doc?null:file.model)
+   ({hard:leaks,soft}=recheck(check,session,warnings,file.doc?exOf(file):null,file.doc?null:file.model))
  }
- return {bytes,warnings:warnings.items,notes,leaks}
+ return {bytes,warnings:warnings.items,notes,leaks,soft}
 }
 const list=a=>`<ul style="margin:0;padding-left:1.4em">${a.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>`;
 const summaryOf=f=>f.doc?`本文・ヘッダーなどで ${f.output.changed} か所を変更`:`${f.output.sheets.length} シート・全 ${f.output.sheets.reduce((n,s)=>n+s.rows.length,0)} 行のうち ${f.output.changed} セルを変更`;
 function checksHtml(f,i,data){
  const by=v=>data.warnings.filter(w=>w.sev===v),fix=by('fix'),check=by('check'),info=by('info');
  const infoN=lineCount(info)+data.notes.length;
- return `${fix.length?`<div class="notice bad">${icon('warn')}<div><b>${SEV.fix}</b><ul class="warnlist">${warnLines(fix)}</ul>${leaksHtml(data.leaks,i)}</div></div>`:''}
- ${check.length?`<div class="notice warn">${icon('warn')}<div><b>${SEV.check}</b><ul class="warnlist">${warnLines(check)}</ul></div></div>`:''}
+ return `${fix.length?`<div class="notice bad">${icon('warn')}<div><b>${SEV.fix}</b><ul class="warnlist">${warnLines(fix)}</ul>${leaksHtml(data.leaks,i)}
+ <label class="check ack"><input type="checkbox" data-ack="${i}" ${f.ack?'checked':''}><span>残っている場所を確認しました。直さずに確認用として保存します（ファイル名の先頭に「要修正_」を付けます。このまま共有しないでください）。</span></label></div></div>`:''}
+ ${check.length?`<div class="notice warn">${icon('warn')}<div><b>${SEV.check}</b><ul class="warnlist">${warnLines(check)}</ul>${leaksHtml(data.soft,i,'確認する場所')}</div></div>`:''}
  ${infoN?`<details class="infos" ${fix.length||check.length?'':'open'}><summary>${SEV.info}（${infoN}件）</summary><ul class="warnlist">${data.notes.map(t=>`<li>${esc(t)}</li>`).join('')}${warnLines(info)}</ul></details>`:''}`
 }
 async function finish(){
@@ -3314,11 +3346,11 @@ async function finish(){
  <div class="stack cardbody"><label class="fname"><span class="sub">保存する名前</span>${nameInput(f,i)}</label><div id="checks${i}" class="stack sub">まだ確認していません。</div>
  <div class="end"><button class="btn" id="save${i}" data-a="save1" data-i="${i}" disabled>${icon('save')}このファイルを保存</button></div></div></details>`).join('')}</div>`}
  <div id="checks" role="status" class="stack">出力内容をチェックしています…</div>${state.session.shortage?`<div class="notice warn">${icon('warn')}<div><b>${SEV.check}</b><p>番号・電話番号の置き換え先の候補が足りず、元の番号と同じ並びになった可能性があるものが ${state.session.shortage} 件あります。桁数の少ない番号の列は「空欄にする」も検討してください。</p></div></div>`:''}
- <div class="actions"><button class="btn" data-a="go2">${icon('back')}設定に戻る</button><span class="sub savehint" id="saveHint">下の確認欄にチェックすると保存できます</span><button class="btn primary" id="save" data-a="${one?'save1':'saveAll'}" data-i="0" disabled>${icon('save')}${one?'別名で保存':'まとめて保存（zip）'}</button></div></section>`);
+ <div class="actions"><button class="btn" data-a="go2">${icon('back')}設定に戻る</button><span class="sub savehint" id="saveHint">確認欄にチェックすると保存できます</span><button class="btn primary" id="save" data-a="${one?'save1':'saveAll'}" data-i="0" disabled>${icon('save')}${one?'別名で保存':'まとめて保存（zip）'}</button></div></section>`);
  const tick=epoch;
  if(issues.length){
    $('checks').innerHTML=`<div class="notice warn">${icon('warn')}<div><b>自動で置き換えられなかったセルがあります</b><p>黄色のセルを選び、内容を修正するか空欄にしてください。</p>
-   ${issues.map(({n,fi,i})=>`<div><button class="link" data-a="resolve" data-file="${fi}" data-sheet="${i}">${one?'':esc(files[fi].name)+' の '}${esc(files[fi].model.sheets[i].name)} の ${n}件を確認する${icon('right',15)}</button></div>`).join('')}</div></div>`;
+   ${issues.map(({n,fi,i})=>`<div><button class="link" data-a="resolve" data-file="${fi}" data-sheet="${i}">${one?'':esc(fileTag(files[fi],fi))+' の '}${esc(sheetTag(files[fi].model.sheets[i],i))} の ${n}件を確認する${icon('right',15)}</button></div>`).join('')}</div></div>`;
    files.forEach((f,i)=>{if($('checks'+i))$('checks'+i).textContent='';const sum=$('cardSum'+i);if(!sum)return;const bad=issues.some(x=>x.fi===i);sum.textContent=summaryOf(f)+(bad?'・置き換えられなかったセルがあります':'・未チェック（上のセルを直すと確認します）');if(bad){sum.classList.add('warnsum');$('card'+i).open=true}});
    return
  }
@@ -3328,6 +3360,7 @@ async function finish(){
    if(box){box.textContent='チェックしています…';const sum=$('cardSum'+i);if(sum)sum.textContent=summaryOf(f)+'・チェック中…'}
    await new Promise(r=>setTimeout(r,0));if(tick!==epoch)return;
    try{
+     f.ack=false;
      const data=await prepareDownload(f,f.output,session);
      if(tick!==epoch)return;
      f.prepared=data;ok++;
@@ -3382,19 +3415,32 @@ function download(name,bytes,ext){
 function saved(name){
  modal('ダウンロードを開始しました',`<p>${esc(name)}</p><p>保存したファイルを開き、元の情報が残っていないか確認してください。</p><div class="end"><button class="btn" data-a="close">結果に戻る</button><button class="btn primary" data-a="reset">最初に戻る</button></div>`)
 }
+// 「修正が必要」が残るファイルは、直すか、残っている場所を確認したうえで確認用として保存する欄にチェックするまで保存しない（1件ずつ・まとめてとも）
+const needsFix=f=>!!f.prepared&&f.prepared.warnings.some(w=>w.sev==='fix');
+const canSave=f=>!!f.prepared&&(!needsFix(f)||!!f.ack);
+const outName=(f,name)=>needsFix(f)&&!name.startsWith('要修正_')?'要修正_'+name:name;
+function syncSave(){
+ const ok=!!$('confirmed')?.checked,files=state.files,one=files.length===1;
+ if($('save'))$('save').disabled=!ok||(one?!canSave(files[0]):!files.some(canSave));
+ files.forEach((f,i)=>{if($('save'+i))$('save'+i).disabled=!ok||!canSave(f)});
+ const blocked=files.filter(f=>needsFix(f)&&!f.ack).length,hint=$('saveHint');
+ if(hint)hint.textContent=!ok?'確認欄にチェックすると保存できます':!blocked?'':one?'修正が必要な場所を直すか、確認用として保存する欄にチェックすると保存できます':`修正が必要なファイル（${blocked}件）は、まとめて保存に含めません`;
+}
 function save1(i){
  const f=state.files[i];
- if(!f||!f.prepared||!$('confirmed')?.checked)return;
- const name=checkName(i);if(!name)return;
+ if(!f||!canSave(f)||!$('confirmed')?.checked)return;
+ let name=checkName(i);if(!name)return;
+ name=outName(f,name);
  download(name,f.prepared.bytes,f.ext);saved(name)
 }
 async function saveAll(){
  if(!$('confirmed')?.checked)return;
- const ready=state.files.map((f,i)=>[f,i]).filter(([f])=>f.prepared),used=new Set(),items=[];
+ const ready=state.files.map((f,i)=>[f,i]).filter(([f])=>canSave(f)),used=new Set(),items=[];
  for(const [f,i] of ready){
    let name=checkName(i);if(!name)return;
+   name=outName(f,name);
    // zip の中で名前が重なるときは番号を足す
-   for(let k=2;used.has(name.toLowerCase());k++)name=f.filename.replace(/(\.[^.]+)$/,`(${k})$1`);
+   for(let k=2;used.has(name.toLowerCase());k++)name=outName(f,f.filename.replace(/(\.[^.]+)$/,`(${k})$1`));
    used.add(name.toLowerCase());items.push({name,data:f.prepared.bytes});
  }
  if(!items.length)return;
@@ -3576,7 +3622,8 @@ document.addEventListener('input',e=>{
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='addName'){e.preventDefault();document.querySelector('[data-a="addName"]').click()}});
 document.addEventListener('change',e=>{
  const t=e.target;
- if(t.id==='confirmed'){$('save').disabled=!t.checked;if($('saveHint'))$('saveHint').textContent=t.checked?'':'下の確認欄にチェックすると保存できます';state.files.forEach((f,i)=>{if($('save'+i))$('save'+i).disabled=!t.checked||!f.prepared})}
+ if(t.dataset.ack!==undefined){const f=state.files[Number(t.dataset.ack)];if(f)f.ack=t.checked;syncSave()}
+ if(t.id==='confirmed')syncSave();
  if(t.id==='markOpt'){state.mark=t.checked;(async()=>{await update('',false,false);finish()})()}
  if(t.id==='file'){const list=[...t.files];t.value='';if(list.length)loadFiles(list)}
  if(t.id==='settingsFile'){const file=t.files[0];t.value='';if(file)importSettings(file)}

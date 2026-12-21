@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;connect-src 'none';form-action 'none';base-uri 'none'">
-<meta name="version" content="0.4.7">
+<meta name="version" content="0.4.8">
 <title>個人情報置き換えツール</title>
 <style>
 /*!
-個人情報置き換えツール（pii-replacer） 0.4.7
+個人情報置き換えツール（pii-replacer） 0.4.8
 MIT License
 
 Copyright (c) 2026 ryuforme-lab
@@ -434,8 +434,8 @@ const PZ = (() => {
     }
     // 6文字未満は誤検知が多いので覚えない。ただし暗証番号などの列で消した値は4文字から覚える（前後が英数字でない一致だけを探す）
     noteRemoved(v, kind) { v = String(v == null ? '' : v).trim(); if (v.length >= (HIGH_RISK.has(kind) ? 4 : 6) && !this.removed.has(v)) this.removed.set(v, kind); }
-    // 番号の列で分かっている短い番号（4〜5文字）は別に覚える。金額や日付と重なることがあるので、自動では消さず「確認が必要」として知らせる
-    noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && /[0-9０-９]/.test(v) && /^[0-9０-９A-Za-zＡ-Ｚａ-ｚ\-_‐－ー]+$/.test(v)) this.shortIds.add(v); }
+    // 番号の列で分かっている短い番号（4〜5文字。間の空白やハイフンを含む）は別に覚える。金額や日付と重なることがあるので、自動では消さず「確認が必要」として知らせる
+    noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && /[0-9０-９]/.test(v) && /^[0-9０-９A-Za-zＡ-Ｚａ-ｚ\-_‐－ー \u3000]+$/.test(v)) this.shortIds.add(v); }
     codeFor(key) {
       this.touched.add('c:' + key);
       let c = this.codes.get(key);
@@ -1555,7 +1555,7 @@ const PZ = (() => {
           if (kind === 'id' && isId(v)) c.ids.push(idKey(v));
           else if (isNumeric(v)) c.num.push(foldNum(stripSp(v)));
         }
-        for (const v of sids) c.ids.push(idKey(v));
+        for (const v of sids) { const k = idKey(v); if (k.length >= 4) c.ids.push(k); }
         session.riskyKeys = c;
       }
       if (c.plain.some(v => s.includes(v))) return true;
@@ -2416,10 +2416,11 @@ const PZ = (() => {
         }
       }
     };
-    // 番号の列の値：ハイフンを除いた文字で探し、前後が数字のとき（ハイフンをはさむ場合を除く）は数えない
+    // 番号の列の値：ハイフンと空白を除いた文字で探す（登録側の idKey と同じそろえ方）。
+    // 除いた位置は区切りとして覚え、前後が数字のときは、その間に区切りがある場合だけ数える（「1 482610」は数え、「12482610」は数えない）
     const addId = (loc, text) => {
-      let t = text, cut = null;
-      if (t.includes('-')) { cut = new Set(); let o = ''; for (const ch of t) { if (ch === '-') cut.add(o.length); else o += ch; } t = o; }
+      let t = text, cut = null, pos = null; // pos：除いたあとの位置 -> 元の文字の位置（ダミーの位置と比べるため）
+      if (/[- ]/.test(t)) { cut = new Set(); pos = []; let o = ''; for (let i = 0; i < text.length; i++) { const ch = text[i]; if (ch === '-' || ch === ' ') cut.add(o.length); else { pos.push(i); o += ch; } } t = o; }
       const digitAt = i => i >= 0 && i < t.length && t.charCodeAt(i) >= 48 && t.charCodeAt(i) <= 57;
       let spans = null;
       for (const re of resId) {
@@ -2429,7 +2430,11 @@ const PZ = (() => {
           if ((digitAt(a - 1) && !(cut && cut.has(a))) || (digitAt(b) && !(cut && cut.has(b)))) { re.lastIndex = a + 1; continue; }
           const info = ids.get(m[0]); if (!info) continue;
           // 作ったダミーの一部がたまたま元の番号と同じになったものは数えない
-          if (fakeRes.length) { spans = spans || fakeSpans(t); if (spans.some(([s, e]) => s <= a && b <= e && (s < a || b < e))) continue; }
+          if (fakeRes.length) {
+            spans = spans || fakeSpans(text);
+            const oa = pos ? pos[a] : a, ob = pos ? pos[b - 1] + 1 : b;
+            if (spans.some(([s, e]) => s <= oa && ob <= e && (s < oa || ob < e))) continue;
+          }
           addHit(loc, info, m[0]);
         }
       }

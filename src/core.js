@@ -55,6 +55,12 @@ const PZ = (() => {
   }
   function sepOf(s) { return /\u3000/.test(s) ? '\u3000' : / /.test(s) ? ' ' : ''; }
   const stripSp = s => s.replace(/[ \u3000]+/g, '');
+  // 番号を比べるときだけ、全角の数字・ハイフン・かっこ・空白を半角にそろえる（1文字は1文字のままなので、場所はずれない）。
+  // 表示や保存する文字は変えない。英字を含むパスワードなどには使わない
+  const FOLD_N = { '－': '-', '‐': '-', '−': '-', 'ー': '-', '（': '(', '）': ')', '\u3000': ' ', '＋': '+' };
+  const foldNum = s => String(s).replace(/[０-９－‐−ー（）\u3000＋]/g, c => FOLD_N[c] || String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
+  const HAS_DIGIT = /[0-9０-９]/;
+  const isNumeric = v => /[0-9０-９]/.test(v) && /^[0-9０-９\s\-‐－−ー()（）+＋]+$/.test(v);
 
   // ---------- 名前の分解・判定 ----------
   function longestPrefix(s, set, lens) {
@@ -107,14 +113,29 @@ const PZ = (() => {
       this.codes = new Map();     // 元の名前 -> 人物0001
       this.removed = new Map();   // 消した・置き換えた元の値 -> 種類（残っていないかの確認だけに使う）
       this.shortIds = new Set();  // 番号の列で置き換えた4〜5文字の番号（残っていないかの確認だけに使う。「確認が必要」として知らせる）
+      this.codeN = 0; this.riskyKeys = null;
+      this.touched = new Set();   // この回の処理で使った対応（endRun で使わなかったものを捨てる）
+    }
+    // 処理の回の始め：今のファイルから集め直す値（元の名前・消した値・短い番号・元の番号）を空にする。
+    // 偽名・ダミーの対応は、続けて使うファイルの結果が変わらないよう残し、endRun で今回使わなかったものだけ捨てる
+    beginRun() {
+      this.known.clear(); this.removed.clear(); this.shortIds.clear(); this.reserved.clear();
+      this.realKeys.clear(); this.realSei.clear(); this.touched.clear(); this.gen = (this.gen || 0) + 1;
+    }
+    // 処理の回の終わり：取り消したファイルや、置き換えなくなった列の元の値を、対応表やメモリに残さない
+    endRun() {
+      const t = this.touched;
+      for (const [m, pre] of [[this.persons, 'n:'], [this.seiMap, 's:'], [this.meiMap, 'm:'], [this.codes, 'c:'], [this.dummy, 'd:']]) for (const k of [...m.keys()]) if (!t.has(pre + k)) m.delete(k);
+      t.clear();
     }
     // 6文字未満は誤検知が多いので覚えない。ただし暗証番号などの列で消した値は4文字から覚える（前後が英数字でない一致だけを探す）
     noteRemoved(v, kind) { v = String(v == null ? '' : v).trim(); if (v.length >= (HIGH_RISK.has(kind) ? 4 : 6) && !this.removed.has(v)) this.removed.set(v, kind); }
     // 番号の列で分かっている短い番号（4〜5文字）は別に覚える。金額や日付と重なることがあるので、自動では消さず「確認が必要」として知らせる
     noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && /[0-9０-９]/.test(v) && /^[0-9０-９A-Za-zＡ-Ｚａ-ｚ\-_‐－ー]+$/.test(v)) this.shortIds.add(v); }
     codeFor(key) {
+      this.touched.add('c:' + key);
       let c = this.codes.get(key);
-      if (!c) { c = '人物' + String(this.codes.size + 1).padStart(4, '0'); this.codes.set(key, c); }
+      if (!c) { c = '人物' + String(++this.codeN).padStart(4, '0'); this.codes.set(key, c); }
       return c;
     }
     // 元の番号として出てくる数字の並び（どのファイル・シートにあっても、ダミーがこれと同じにならないようにする）
@@ -139,7 +160,7 @@ const PZ = (() => {
       const pre = /^\s*\+81[- ]?/.exec(n); const skip = pre ? (/^\s*[+＋][8８][1１][ -]?/.exec(raw) || [''])[0].length : 0;
       const digits = n.slice(pre ? pre[0].length : 0).replace(/\D/g, '');
       this.noteRemoved(raw,'phone');
-      const key = 'p:' + (pre ? '0' + digits.replace(/^0/, '') : digits);
+      const key = 'p:' + (pre ? '0' + digits.replace(/^0/, '') : digits); this.touched.add('d:' + key);
       let d = this.dummy.get(key);
       if (!d) {
         d = this.pickDigits(digits.length, () => '00' + Array.from({ length: Math.max(0, digits.length - 2) }, () => randDigit(this.rng)).join(''), '', digits, c => c.startsWith('00'));
@@ -149,14 +170,14 @@ const PZ = (() => {
     }
     dummyEmail(v) {
       this.noteRemoved(v,'email');
-      const key = 'e:' + String(v).trim().toLowerCase();
+      const key = 'e:' + String(v).trim().toLowerCase(); this.touched.add('d:' + key);
       let d = this.dummy.get(key);
       if (!d) { d = `user${String(++this.emailN).padStart(4, '0')}@example.jp`; this.dummy.set(key, d); }
       return d;
     }
     // 番号のダミー：英字3文字までの頭文字と並びは残し、数字だけ入れ替える（同じ番号は同じダミー）
     dummyId(v) {
-      const t = String(v).trim(); this.noteRemoved(t, 'id'); const key = 'i:' + t;
+      const t = String(v).trim(); this.noteRemoved(t, 'id'); const key = 'i:' + t; this.touched.add('d:' + key);
       let d = this.dummy.get(key);
       if (d) return d;
       if (/^[A-Za-zＡ-Ｚａ-ｚ]{0,3}[-_]?[0-9０-９]+(?:[-_ ][0-9０-９]+)*$/.test(t)) {
@@ -183,6 +204,7 @@ const PZ = (() => {
       this.addReal(p.sei, p.mei);
     }
     fakeSei(realSei) {
+      this.touched.add('s:' + realSei);
       if (this.seiMap.has(realSei)) return this.seiMap.get(realSei);
       let c = SURNAMES.filter(s => !this.usedSei.has(s.k) && !this.realSei.has(s.k));
       if (!c.length) c = SURNAMES.filter(s => !this.realSei.has(s.k));
@@ -193,13 +215,14 @@ const PZ = (() => {
     }
     pool(gender) { return gender === 'm' ? MALE : gender === 'f' ? FEMALE : (this.rng() < 0.5 ? MALE : FEMALE); }
     fakeMeiOnly(realMei, gender) {
+      this.touched.add('m:' + realMei);
       if (this.meiMap.has(realMei)) return this.meiMap.get(realMei);
       const g = this.pick(this.pool(gender)); this.meiMap.set(realMei, g); return g;
     }
     fakeFor(sei, mei, gender) {
-      const key = sei + mei;
+      const key = sei + mei; this.touched.add('n:' + key);
       let f = this.persons.get(key);
-      if (f) return f;
+      if (f) { if (sei) this.touched.add('s:' + sei); return f; }
       const fs = this.fakeSei(sei);
       if (!mei) {
         f = { sei: fs.k, seiR: fs.r, mei: '', meiR: '', real: key };
@@ -1218,8 +1241,17 @@ const PZ = (() => {
     const kinds = {}; for (const k of TEXT_KINDS) if (k !== 'name') kinds[k] = 'clear';
     if (scrubReps(s, new Session(() => 0.5), kinds, {}).length) return true;
     if (session) {
-      for (const [v, kind] of session.removed) if (kind !== 'name' && v.length >= 4 && s.includes(v)) return true;
-      for (const v of session.shortIds || []) if (s.includes(v)) return true;
+      // 比べる値の一覧は、値が増えたときか次の回になったときだけ作り直す（シート名ごとに呼ぶため）
+      let c = session.riskyKeys;
+      const sids = session.shortIds || new Set();
+      if (!c || c.gen !== session.gen || c.rs !== session.removed.size || c.ss !== sids.size) {
+        c = { gen: session.gen, rs: session.removed.size, ss: sids.size, plain: [], num: [] };
+        for (const [v, kind] of session.removed) if (kind !== 'name' && v.length >= 4) { c.plain.push(v); if (isNumeric(v)) c.num.push(foldNum(stripSp(v))); }
+        for (const v of sids) c.num.push(foldNum(stripSp(v)));
+        session.riskyKeys = c;
+      }
+      if (c.plain.some(v => s.includes(v))) return true;
+      if (HAS_DIGIT.test(s)) { const fs = foldNum(stripSp(s)); if (c.num.some(v => fs.includes(v))) return true; }
     }
     return false;
   }
@@ -1988,24 +2020,27 @@ const PZ = (() => {
       pats.push(p.mei ? escRe(p.sei) + '[ \\u3000]?' + escRe(p.mei) : escRe(k));
     }
     const numInfo = new Map(); // ピボットの控えの数値用：前の0を除いた数字 -> {kind}
+    // 数字だけの値（電話・番号・暗証番号など）は全角・半角をそろえた文字で探す（numPats）。英字を含む値と名前はそのまま探す（pats）
+    const numPats = [], labelKeys = []; // labelKeys：画面に出す場所の名前を伏せるかどうかの判定用（前後の文字によらず含まれていれば伏せる）
     for (const [v, kind] of session.removed) {
-      const key = stripSp(v), min = HIGH_RISK.has(kind) ? 4 : 6;
+      const num = isNumeric(v), key = num ? foldNum(stripSp(v)) : stripSp(v), min = HIGH_RISK.has(kind) ? 4 : 6;
       if (key.length < min || look.has(key)) continue;
       look.set(key, { kind, name: kind === 'name' ? v : '' });
+      if (kind !== 'name') labelKeys.push([key, num]);
       // 短い値（暗証番号など）は、前後が英数字でない一致だけを数える
-      pats.push(key.length < 6 ? '(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' + escRe(v) + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' : escRe(v));
+      const body = escRe(num ? foldNum(v) : v);
+      (num ? numPats : pats).push(key.length < 6 ? '(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' + body + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' : body);
       const dk = digitKey(v); if (dk.length >= min && /^[\d\s()+\-ー－−（）]+$/.test(v.normalize('NFKC'))) numInfo.set(dk, { kind, name: '' });
     }
-    // 番号の列で分かっている短い番号：前後が英数字でない一致だけを「確認が必要」（soft）として数える
+    // 番号の列で分かっている短い番号：前後が数字でない一致を「確認が必要」（soft）として数える（「ID48261」のように英字が付いていても数える）
     for (const v of session.shortIds || []) {
-      const key = stripSp(v); if (look.has(key)) continue;
-      look.set(key, { kind: 'id', name: '', soft: true });
-      pats.push('(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' + escRe(v) + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])');
+      const num = isNumeric(v), key = num ? foldNum(stripSp(v)) : stripSp(v); if (look.has(key)) continue;
+      look.set(key, { kind: 'id', name: '', soft: true }); labelKeys.push([key, num]);
+      (num ? numPats : pats).push('(?<![0-9０-９])' + escRe(num ? foldNum(v) : v) + '(?![0-9０-９])');
     }
-    if (!pats.length) return [];
-    pats.sort((a, b) => b.length - a.length);
-    const res = [];
-    for (let i = 0; i < pats.length; i += 300) res.push(new RegExp(pats.slice(i, i + 300).join('|'), 'g'));
+    if (!pats.length && !numPats.length) return [];
+    const compile = list => { list.sort((a, b) => b.length - a.length); const out = []; for (let i = 0; i < list.length; i += 300) out.push(new RegExp(list.slice(i, i + 300).join('|'), 'g')); return out; };
+    const res = compile(pats), resN = compile(numPats);
     const hits = new Map();
     // 文字の部分と、属性値（フィルターの条件・シート名・ピボットの控えなど）を別々に調べる
     const plain = x => unesc(x.replace(/<[^>]+>/g, ''));
@@ -2027,9 +2062,9 @@ const PZ = (() => {
       for (const re of fakeRes) { re.lastIndex = 0; let m; while ((m = re.exec(text))) { if (!m[0]) { re.lastIndex++; continue; } sp.push([m.index, m.index + m[0].length]); } }
       return sp;
     };
-    const add = (loc, text) => {
+    const add1 = (loc, text, list) => {
       let spans = null;
-      for (const re of res) {
+      for (const re of list) {
         re.lastIndex = 0; let m;
         while ((m = re.exec(text))) {
           if (!m[0]) { re.lastIndex++; continue; }
@@ -2043,13 +2078,23 @@ const PZ = (() => {
         }
       }
     };
+    const add = (loc, text) => { if (!text) return; if (res.length) add1(loc, text, res); if (resN.length && HAS_DIGIT.test(text)) add1(loc, foldNum(text), resN); };
     const addNum = (loc, x) => { if (numInfo.size) x.replace(/<n\b[^>]*?\bv="([^"]*)"/g, (m, v) => { const info = numInfo.get(digitKey(v)); if (info) addHit(loc, info, 'n:' + digitKey(v)); return m; }); };
     const scan = (loc, x) => { add(loc, plain(x)); add(loc, attrText(x)); };
     // 画面に出す場所の名前に、電話番号などの元の値が入らないようにする（名前は出してよい）
     const tmp = new Session(() => 0.5);
     const allKinds = {}; for (const k of TEXT_KINDS) if (k !== 'name') allKinds[k] = 'clear';
+    // 見出しやシート名はセルごとに何度も調べるので、結果を覚えておく（この呼び出しの中だけ）
+    const riskyMemo = new Map();
     const risky = s => {
       if (!s) return false;
+      if (riskyMemo.has(s)) return riskyMemo.get(s);
+      const r = riskyNow(s); riskyMemo.set(s, r); return r;
+    };
+    const riskyNow = s => {
+      // 番号などが含まれていれば、前後に英字があっても伏せる（全角・半角の違いも見る）
+      const ss = stripSp(s), fs = foldNum(ss);
+      if (labelKeys.some(([k, num]) => (num ? fs : ss).includes(k))) return true;
       for (const re of res) { re.lastIndex = 0; let m; while ((m = re.exec(s))) { if (!m[0]) { re.lastIndex++; continue; } const i = look.get(stripSp(m[0])); if (i && i.kind !== 'name') return true; } }
       return scrubReps(s, tmp, allKinds, {}).length > 0;
     };
@@ -2112,7 +2157,19 @@ const PZ = (() => {
       }
       if (path === sharedPath) continue; // セルから調べる（使われていないものは後で）
       if (path === 'xl/workbook.xml') {
-        x = x.replace(/<sheets\b[\s\S]*?<\/sheets>/, m => { scan({ path, where: 'シート名', area: 'シート名', order: -1 }, m); return ''; });
+        // シート名は1枚ずつ調べ、場所は「N枚目のシートの名前」と出す。番号は英字が続いていても（「ID48261」など）残りとして数える
+        x = x.replace(/<sheets\b[\s\S]*?<\/sheets>/, m => {
+          let n = 0;
+          m.replace(/<sheet\b([^>]*)\/?>/g, (t, a) => {
+            const name = unesc(attrs(a).name || ''), loc = { path, where: `${n + 1}枚目のシートの名前`, area: 'シート名', sheetIndex: n, order: -1 }; n++;
+            add(loc, name);
+            const ss = stripSp(name), fs = foldNum(ss);
+            for (const [k, num] of labelKeys) if ((num ? fs : ss).includes(k) && !hits.has(loc.path + '\u0000' + loc.where + '\u0000' + k)) addHit(loc, look.get(k), k);
+            return t;
+          });
+          scan({ path, where: 'シート名', area: 'シート名', order: -1 }, m.replace(/\sname="[^"]*"/g, ''));
+          return '';
+        });
         let dn = 0;
         x = x.replace(/<definedName\b[^>]*>[^<]*<\/definedName>|<definedName\b[^>]*\/>/g, m => { dn++; scan({ path, where: `名前の定義（${dn}件目）`, area: '名前の定義', defIndex: dn, order: 100 }, m); return ''; });
         scan({ path, where: 'ブックの設定', order: 100 }, x);

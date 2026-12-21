@@ -244,3 +244,4 @@ td.target{outline:3px solid var(--blue);outline-offset:-3px}
 /* 高さの低い画面：読み込み画面の余白を詰め、下のボタンを画面内に収める */
 @media (max-height:720px){.narrow .drop{padding:26px 24px;gap:8px}.narrow{gap:10px}}
 .check.ack{margin-top:8px;font-size:14px}
+.check.flash{outline:3px solid var(--blue);outline-offset:4px;border-radius:4px}

@@ -104,7 +104,7 @@ test('元のファイルを調べると、場所ごとに分かれて見つか�
   const s = new PZ.Session(seeded(3));
   PZ.collectXlsxNames(model, s, { textNames: true });
   const where = new Set(PZ.leakScan(entries, s, null, { model }).map(h => h.where));
-  for (const w of ['シート名', '「名簿」シート A2（氏名）', '「名簿」シート B2（担当者）', '「名簿」シート C2（表示名）', '「名簿」シート A7（氏名）',
+  for (const w of ['2枚目のシートの名前', '「名簿」シート A2（氏名）', '「名簿」シート B2（担当者）', '「名簿」シート C2（表示名）', '「名簿」シート A7（氏名）',
     '「名簿」シート A3 のコメント', '「名簿」シートのフィルターの条件', '「名簿」シートの入力規則（ドロップダウンのリストなど）', '「名簿」シートの条件付き書式',
     '「名簿」シートのヘッダー・フッター', '名前の定義（1件目）', '名前の定義（2件目）', 'グラフ', 'ピボットテーブルの控え']) assert.ok(where.has(w), w + '：' + [...where].join('、'));
 });

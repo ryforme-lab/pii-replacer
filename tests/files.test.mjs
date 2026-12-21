@@ -14,7 +14,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'pz-'));
 // Python（python3 または python）と openpyxl / python-docx があれば、出来たファイルが開けるか確かめる
 function pyCheck(script, file) {
   if (!PYTHON) return null;
-  const r = spawnSync(PYTHON, ['-I', '-c', script, file], { encoding: 'utf8', env: PY_ENV });
+  const r = spawnSync(PYTHON, ['-I', '-X', 'utf8', '-c', script, file], { encoding: 'utf8', env: PY_ENV });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout);
 }

@@ -239,7 +239,8 @@ async function update(focus='',reset=false,paint=true){
  const btn=$('next');if(btn)btn.disabled=true;
  for(const f of state.files){f.output=null;f.prepared=null}
  try{
-  session.known.clear();session.removed.clear();session.nameStyle=nameStyle();
+  // 今のファイル・設定から集め直す（取り消したファイルや「そのまま」にした列の値を、検査や対応表に残さない）
+  session.beginRun();session.nameStyle=nameStyle();
   const opts=readOptions();
   // 名前を置き換えるパターンなら、Excel・CSVの備考などの文章にある名前（姓と名がそろったもの）も拾う
   const textNames=opts.otherCells&&opts.kinds.name!=='keep';
@@ -268,6 +269,7 @@ async function update(focus='',reset=false,paint=true){
     f.output={entries:out.entries,report:out.report,sheets,warnings:[],changed:sheets.reduce((n,x)=>n+x.changed,0)};
   }
   if(tick!==epoch)return;
+  session.endRun();
   if(paint)draw(focus,reset);refreshMap()
  }catch(err){
   if(tick!==epoch)return;
@@ -529,7 +531,7 @@ async function prepareDownload(file,out,session){
    // CSV もセルの位置が分かるように、シートの形にして確かめる
    const sh0=file.model.sheets[0],colName=i=>{let s='';for(i++;i>0;i=Math.floor((i-1)/26))s=String.fromCharCode(65+(i-1)%26)+s;return s};
    const sheetXml='<worksheet><sheetData>'+parsed.map((r,ri)=>`<row r="${ri+1}">`+r.fields.map((f,ci)=>`<c r="${colName(ci)}${ri+1}" t="inlineStr"><is><t>${esc(f.v)}</t></is></c>`).join('')+'</row>').join('')+'</sheetData></worksheet>';
-   ({hard:leaks,soft}=recheck([{name:'xl/workbook.xml',data:PZ.enc(`<workbook><sheets><sheet name="${esc(sh0.name)}" r:id="rId1"/></sheets></workbook>`)},{name:'xl/_rels/workbook.xml.rels',data:PZ.enc(`<Relationships><Relationship Id="rId1" Target="${sh0.path.replace(/^xl\//,'')}"/></Relationships>`)},{name:sh0.path,data:PZ.enc(sheetXml)}],session,warnings,null,file.model))
+   ({hard:leaks,soft}=recheck([{name:'xl/workbook.xml',data:PZ.enc(`<workbook><sheets><sheet name="CSV" r:id="rId1"/></sheets></workbook>`)},{name:'xl/_rels/workbook.xml.rels',data:PZ.enc(`<Relationships><Relationship Id="rId1" Target="${sh0.path.replace(/^xl\//,'')}"/></Relationships>`)},{name:sh0.path,data:PZ.enc(sheetXml)}],session,warnings,null,file.model))
  }else{
    // Excel は色付きで作ってあるので、色を付けないときはここで塗りだけ外す
    const entries=file.doc||state.mark?out.entries:PZ.unmarkXlsx(out.entries,file.entries,out.report);
@@ -591,7 +593,7 @@ async function finish(){
  <div class="stack cardbody"><label class="fname"><span class="sub">保存する名前</span>${nameInput(f,i)}</label><div id="checks${i}" class="stack sub">まだ確認していません。</div>
  <div class="end"><button class="btn" id="save${i}" data-a="save1" data-i="${i}" disabled>${icon('save')}このファイルを保存</button></div></div></details>`).join('')}</div>`}
  <div id="checks" role="status" class="stack">出力内容をチェックしています…</div>${state.session.shortage?`<div class="notice warn">${icon('warn')}<div><b>${SEV.check}</b><p>番号・電話番号の置き換え先の候補が足りず、元の番号と同じ並びになった可能性があるものが ${state.session.shortage} 件あります。桁数の少ない番号の列は「空欄にする」も検討してください。</p></div></div>`:''}
- <div class="actions"><button class="btn" data-a="go2">${icon('back')}設定に戻る</button><span class="sub savehint" id="saveHint">確認欄にチェックすると保存できます</span><button class="btn primary" id="save" data-a="${one?'save1':'saveAll'}" data-i="0" disabled>${icon('save')}${one?'別名で保存':'まとめて保存（zip）'}</button></div></section>`);
+ <div class="actions"><button class="btn" data-a="go2">${icon('back')}設定に戻る</button><span class="sub savehint" id="saveHint">保存するには内容の確認が必要です。</span><button class="btn primary" id="save" data-a="${one?'save1':'saveAll'}" data-i="0" disabled>${icon('save')}${one?'別名で保存':'まとめて保存（zip）'}</button></div></section>`);
  const tick=epoch;
  if(issues.length){
    $('checks').innerHTML=`<div class="notice warn">${icon('warn')}<div><b>自動で置き換えられなかったセルがあります</b><p>黄色のセルを選び、内容を修正するか空欄にしてください。</p>
@@ -619,6 +621,7 @@ async function finish(){
  const confirmBox=`<label class="check"><input type="checkbox" id="confirmed"><span>自動検出には見落としがあります。注意点を確認し、共有前に保存したファイルを開いて内容を確認します。</span></label>`;
  if(one){if(ok)$('checks').insertAdjacentHTML('beforeend',confirmBox)}
  else $('checks').innerHTML=(ok<files.length?`<p class="sub">${files.length} 件のうち ${ok} 件を保存できます。保存できないファイルは、上の内容を確認してください。</p>`:'')+(ok?confirmBox:'');
+ syncSave();
 }
 // チェックの結果：修正が必要／確認が必要／チェック完了（お知らせだけなら完了）
 function resultOf(data){
@@ -657,26 +660,35 @@ function download(name,bytes,ext){
  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([bytes],{type:MIME[ext]}));
  a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
-function saved(name){
- modal('ダウンロードを開始しました',`<p>${esc(name)}</p><p>保存したファイルを開き、元の情報が残っていないか確認してください。</p><div class="end"><button class="btn" data-a="close">結果に戻る</button><button class="btn primary" data-a="reset">最初に戻る</button></div>`)
+function saved(name,fix=''){
+ modal('ダウンロードを開始しました',`<p>${esc(name)}</p>${fix?`<div class="notice bad">${icon('warn')}<div><p>${esc(fix)}</p></div></div>`:''}<p>保存したファイルを開き、元の情報が残っていないか確認してください。</p><div class="end"><button class="btn" data-a="close">結果に戻る</button><button class="btn primary" data-a="reset">最初に戻る</button></div>`)
 }
 // 「修正が必要」が残るファイルは、直すか、残っている場所を確認したうえで確認用として保存する欄にチェックするまで保存しない（1件ずつ・まとめてとも）
 const needsFix=f=>!!f.prepared&&f.prepared.warnings.some(w=>w.sev==='fix');
 const canSave=f=>!!f.prepared&&(!needsFix(f)||!!f.ack);
 const outName=(f,name)=>needsFix(f)&&!name.startsWith('要修正_')?'要修正_'+name:name;
+// 接頭辞・拡張子・番号を付けたあとの最終的な名前が、読み込んだファイルの名前と同じでないか
+const sameAsOriginal=name=>state.files.some(x=>x.name.toLowerCase()===name.toLowerCase());
+const FIX_FILE='このファイルには修正が必要な場所が残っています。内容を確認し、修正が終わるまで共有しないでください。';
+const FIX_ZIP='このZIPには、修正が必要なファイルが含まれています。内容を確認し、修正が終わるまで共有しないでください。';
 function syncSave(){
  const ok=!!$('confirmed')?.checked,files=state.files,one=files.length===1;
  if($('save'))$('save').disabled=!ok||(one?!canSave(files[0]):!files.some(canSave));
  files.forEach((f,i)=>{if($('save'+i))$('save'+i).disabled=!ok||!canSave(f)});
  const blocked=files.filter(f=>needsFix(f)&&!f.ack).length,hint=$('saveHint');
- if(hint)hint.textContent=!ok?'確認欄にチェックすると保存できます':!blocked?'':one?'修正が必要な場所を直すか、確認用として保存する欄にチェックすると保存できます':`修正が必要なファイル（${blocked}件）は、まとめて保存に含めません`;
+ if(!hint)return;
+ // 確認欄が画面の下に隠れていることがあるので、移動するボタンを添える（チェックは自分で入れる）
+ const ackAt=files.findIndex(f=>needsFix(f)&&!f.ack);
+ const go=(t,label)=>` <button class="link" data-a="toCheck" data-t="${t}">${label}</button>`;
+ hint.innerHTML=!ok?'保存するには内容の確認が必要です。'+($('confirmed')?go('confirmed','確認欄へ移動'):''):!blocked?'':(one?'修正が必要な場所を直すか、確認用として保存する欄にチェックすると保存できます。':`修正が必要なファイル（${blocked}件）は、まとめて保存に含めません。`)+go('ack'+ackAt,'確認用の欄へ移動');
 }
 function save1(i){
  const f=state.files[i];
  if(!f||!canSave(f)||!$('confirmed')?.checked)return;
  let name=checkName(i);if(!name)return;
  name=outName(f,name);
- download(name,f.prepared.bytes,f.ext);saved(name)
+ if(sameAsOriginal(name)){const el=$('filename'+i);el.setCustomValidity(`保存するときの名前（${name}）が元のファイルと同じになります。別の名前にしてください。`);el.reportValidity();return}
+ download(name,f.prepared.bytes,f.ext);saved(name,needsFix(f)?FIX_FILE:'')
 }
 async function saveAll(){
  if(!$('confirmed')?.checked)return;
@@ -685,12 +697,15 @@ async function saveAll(){
    let name=checkName(i);if(!name)return;
    name=outName(f,name);
    // zip の中で名前が重なるときは番号を足す
-   for(let k=2;used.has(name.toLowerCase());k++)name=outName(f,f.filename.replace(/(\.[^.]+)$/,`(${k})$1`));
+   for(let k=2;used.has(name.toLowerCase())||sameAsOriginal(name);k++)name=outName(f,f.filename.replace(/(\.[^.]+)$/,`(${k})$1`));
    used.add(name.toLowerCase());items.push({name,data:f.prepared.bytes});
  }
  if(!items.length)return;
- const zipName='置換済み_まとめて.zip';
- download(zipName,await PZ.zip(items),'zip');saved(zipName+`（${items.length} 件）`)
+ // 修正が必要なファイルが1件でも入るときは、ZIPの名前にも「要修正_」を付ける
+ const fix=ready.some(([f])=>needsFix(f));
+ let zipName=fix?'要修正_まとめて.zip':'置換済み_まとめて.zip';
+ for(let k=2;sameAsOriginal(zipName);k++)zipName=zipName.replace(/(?:\(\d+\))?\.zip$/,`(${k}).zip`);
+ download(zipName,await PZ.zip(items),'zip');saved(zipName+`（${items.length} 件）`,fix?FIX_ZIP:'')
 }
 function chooseMode(k){
  if(state.mode===k&&!state.pattern&&!state.custom&&!state.changes.size)return;
@@ -801,6 +816,8 @@ document.addEventListener('click',async e=>{
  case 'remove':{
    const i=Number(b.dataset.i);state.files.splice(i,1);state.cur=0;state.sheet=0;
    for(const id of [...state.changes.keys()]){const [f,...rest]=id.split('/');if(+f===i)state.changes.delete(id);else if(+f>i){state.changes.set([+f-1,...rest].join('/'),state.changes.get(id));state.changes.delete(id)}}
+   // 残ったファイルも作り直して、取り消したファイルの名前や番号を検査・対応表に残さない
+   for(const f of state.files){f.output=null;f.prepared=null}
    renumber();upload();break}
  case 'sample':await loadFiles([null]);break;
  case 'mode':chooseMode(b.dataset.mode);break;
@@ -820,6 +837,9 @@ document.addEventListener('click',async e=>{
  case 'jump':if(dlg.open)dlg.close();jumpTo(b);break;
  case 'how':showHow(b);break;
  case 'jumpdoc':dlg.close();state.cur=Number(b.dataset.file);review(false);setTimeout(()=>{const c=$('cands');if(c){c.open=true;$('addName')?.focus()}},0);break;
+ case 'toCheck':{const t=b.dataset.t,el=t==='confirmed'?$('confirmed'):document.querySelector(`[data-ack="${t.slice(3)}"]`);if(!el)break;const box=el.closest('label')||el;
+   const card=el.closest('details');if(card)card.open=true;
+   box.scrollIntoView?.({block:'center',behavior:'smooth'});el.focus({preventScroll:true});box.classList.remove('flash');void box.offsetWidth;box.classList.add('flash');setTimeout(()=>box.classList.remove('flash'),2400);break}
  case 'resolve':state.cur=Number(b.dataset.file);state.sheet=Number(b.dataset.sheet);state.part=0;state.flag=true;state.before=false;state.modified=false;review(false);break;
  case 'save1':save1(Number(b.dataset.i));break;
  case 'saveAll':await saveAll();break;

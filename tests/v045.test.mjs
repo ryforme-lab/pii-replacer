@@ -199,7 +199,7 @@ test('手順3：短い番号が残っているときは「確認が必要」で�
 // ---------- 表示と開発用ファイル ----------
 test('保存ボタンの横の説明と、低い画面で操作の行を画面の下に留める指定', () => {
   const ui = readFileSync(join(root, 'src', 'ui.js'), 'utf8'), css = readFileSync(join(root, 'src', 'app.css'), 'utf8');
-  assert.ok(ui.includes('確認欄にチェックすると保存できます'));
+  assert.ok(ui.includes('保存するには内容の確認が必要です。'), 'v0.4.6 から、確認欄へ移動するボタンを添えた案内にした');
   assert.ok(!ui.includes('下の確認欄'));
   assert.match(css, /@media\(max-width:950px\),\(max-height:760px\)/);
 });

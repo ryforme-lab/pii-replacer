@@ -15,7 +15,7 @@ const plain = t => t.replace(/&#x([0-9a-f]+);/gi, (m, n) => String.fromCodePoint
 const tmp = mkdtempSync(join(tmpdir(), 'pz-preset-'));
 const hasPy = !!PYTHON;
 function py(script, file) {
-  const r = spawnSync(PYTHON, ['-I', '-c', script, file], { encoding: 'utf8', env: PY_ENV });
+  const r = spawnSync(PYTHON, ['-I', '-X', 'utf8', '-c', script, file], { encoding: 'utf8', env: PY_ENV });
   if (r.status !== 0) throw new Error(r.stderr);
   return JSON.parse(r.stdout);
 }

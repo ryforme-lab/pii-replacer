@@ -208,6 +208,7 @@ function pretty(cell,model){
 function inspectGrid(sh,si,model,bytes,fi){
  const outgoing=PZ.parseSheet(PZ.dec(bytes)),rows=[];
  let flags=0,changed=0,formulas=0,first=0;
+ const filled=sh.columns.map(c=>sh.rows.filter(r=>r.r>sh.headerRow&&r.cells.some(x=>x.col===c.col&&pretty(x,model).trim())).length);
  if(sh.rows.length!==outgoing.length)throw Error('行数が変わったため出力を中止しました。');
  for(let i=0;i<sh.rows.length;i++){
    const r=sh.rows[i],out=outgoing[i];
@@ -218,7 +219,7 @@ function inspectGrid(sh,si,model,bytes,fi){
    const cells=sh.columns.map((c,j)=>{
      const src=a.get(c.col),dst=b.get(c.col),before=pretty(src,model),after=pretty(dst,model);
      const id=fi+'/'+si+'/'+r.r+'/'+j,diff=before!==after;
-     const warn=!!before.trim()&&!diff&&c.action!=='keep';
+     const warn=!diff&&PZ.unchangedNeedsCheck(c,before,filled[j]);
      if(warn){flags++;if(!first)first=r.r}
      if(diff)changed++;
      return {id,before,after,changed:diff,warn}
@@ -244,12 +245,12 @@ async function update(focus='',reset=false,paint=true){
   const opts=readOptions();
   // 名前を置き換えるパターンなら、Excel・CSVの備考などの文章にある名前（姓と名がそろったもの）も拾う
   const textNames=opts.otherCells&&opts.kinds.name!=='keep';
-  for(const f of state.files)if(!f.doc)PZ.collectXlsxNames(f.model,session,{textNames});
+  for(const f of state.files)if(!f.doc)PZ.collectXlsxNames(f.model,session,{textNames,entries:f.entries});
   // Word は名簿（Excel・CSV）の名前を手がかりに候補を探す。選んだ候補と手入力の名前は、ほかのファイルでも置き換える
   for(const f of state.files)if(f.doc)f.cands=PZ.wordCandidates(f.entries,session,{names:state.names});
   // あるWordで外した名前でも、ほかのWordで置き換える候補なら、名簿の名前と同じく全ファイルで使う
-  for(const f of state.files)if(f.doc)for(const c of f.cands)if(c.mei&&!exOf(f).has(c.key))session.addKnown(c);
-  for(const [key,p] of state.names)session.addKnown({key,sei:p.sei,mei:p.mei});
+  if(opts.kinds.name!=='keep')for(const f of state.files)if(f.doc)for(const c of f.cands)if(c.mei&&!exOf(f).has(c.key))session.addKnown(c);
+  if(opts.kinds.name!=='keep')for(const [key,p] of state.names)session.addKnown({key,sei:p.sei,mei:p.mei});
   PZ.primeNames(session);
   // どのファイルの番号とも重ならないダミーにするため、元の番号を先に集めておく
   session.shortage=0;
@@ -364,7 +365,7 @@ function drawDoc(){
  $('converted').innerHTML=html+esc(result.after.slice(last));
  $('textCount').textContent='変更 '+result.count+'件';
  const cands=f.cands,ex=exOf(f),off=cands.filter(c=>ex.has(c.key)).length;
- $('candSum').textContent=`名前の候補 ${cands.length}件`+(off?`（${off}件を置き換えない）`:'')+'・追加と除外';
+ $('candSum').textContent=`名前の候補 ${cands.length}件`+(off?`（${off}件を置き換えない）`:'')+(PZ.textKindsFor(preset()).name==='keep'?'・この置き換え方では名前を残します':'・追加と除外');
  $('candList').innerHTML=cands.length?cands.map(c=>{
    const name=c.sei+(c.mei?' '+c.mei:'');
    return `<li><label class="check"><input type="checkbox" data-cand="${esc(c.key)}" ${ex.has(c.key)?'':'checked'}><span>${esc(name)}</span></label><small>${CAND_SRC[c.kind]||''}${c.count?'・'+c.count+'か所':''}</small>${c.kind==='manual'?`<button class="link" data-a="unadd" data-key="${esc(c.key)}" aria-label="${esc(name)}の追加を取り消す">取り消す</button>`:''}</li>`
@@ -376,7 +377,8 @@ function textUpdate(){
  session.nameStyle=nameStyle();
  $('copy').disabled=true;state.result='';$('converted').textContent='';
  const match=new Map(PZ.groupCandidates(PZ.findCandidates(s,session,{honorOnly:true})).map(g=>[g.key,g]));
- const reps=PZ.findReplacements(s,PZ.buildMatcher(match,{honorOnly:true}),session,{kinds:PZ.textKindsFor(preset())});
+ const kinds=PZ.textKindsFor(preset());
+ const reps=PZ.findReplacements(s,kinds.name==='keep'?null:PZ.buildMatcher(match,{honorOnly:true}),session,{kinds});
  state.result=PZ.applyReps(s,reps);state.textCount=reps.length;
  let pos=0,out='';
  for(const r of reps){out+=esc(s.slice(pos,r.from))+'<mark>'+esc(r.rep)+'</mark>';pos=r.to}
@@ -402,6 +404,7 @@ function keepWarnings(file,out){
  const W=warnBox(),k=PZ.textKindsFor(preset());
  for(const w of out.warnings||[])W.add(sevOf(w),w);
  if(['phone','email','address','birth'].some(x=>k[x]==='keep'))W.add('info','この設定では電話・メール・住所・生年月日などが残ります。');
+ if(k.name==='keep')W.add('info','この置き換え方では、文章の中の名前を残します。');
  if(k.address==='city'||k.birth==='age')W.add('check','地域・年代・所属など、組み合わせると個人が分かる情報にご注意ください。');
  if(!file.doc){
   const left=[];
@@ -444,7 +447,10 @@ const KIND_LABEL={name:'名前',phone:'電話番号',email:'メール',address:'
 function recheck(entries,session,W,ignore,model){
  const hits=PZ.leakScan(entries,session,ignore,{model}),hard=hits.filter(h=>!h.soft),soft=hits.filter(h=>h.soft);
  if(hard.length)W.add('fix',`置き換えたはずの元の値が、まだ ${hard.length} か所に残っています。下の一覧で場所を確認し、直してください。`);
- if(soft.length)W.add('check',`番号の列の元の番号と同じ数字が、ほかの場所に ${soft.length} か所あります。金額や日付などの一部のこともあるので、下の一覧で確認してください。`);
+ const names=soft.filter(h=>h.kind==='name').length,manual=soft.filter(h=>h.kind==='manual').length,nums=soft.length-names-manual;
+ if(names)W.add('check',`名簿にある名字や読みと同じ文字が、ほかの場所に ${names} か所あります。地名や会社名のこともあるので、下の一覧で確認してください。`);
+ if(manual)W.add('check',`手で直したセルの元の値と同じ文字が、ほかの場所に ${manual} か所あります。同じように直す必要があるか、下の一覧で確認してください。`);
+ if(nums)W.add('check',`番号の列の元の番号と同じ数字が、ほかの場所に ${nums} か所あります。金額や日付などの一部のこともあるので、下の一覧で確認してください。`);
  return {hard,soft};
 }
 // 自動では直せない場所の確かめ方
@@ -593,6 +599,7 @@ async function finish(){
  <div class="stack cardbody"><label class="fname"><span class="sub">保存する名前</span>${nameInput(f,i)}</label><div id="checks${i}" class="stack sub">まだ確認していません。</div>
  <div class="end"><button class="btn" id="save${i}" data-a="save1" data-i="${i}" disabled>${icon('save')}このファイルを保存</button></div></div></details>`).join('')}</div>`}
  <div id="checks" role="status" class="stack">出力内容をチェックしています…</div>${state.session.shortage?`<div class="notice warn">${icon('warn')}<div><b>${SEV.check}</b><p>番号・電話番号の置き換え先の候補が足りず、元の番号と同じ並びになった可能性があるものが ${state.session.shortage} 件あります。桁数の少ない番号の列は「空欄にする」も検討してください。</p></div></div>`:''}
+ ${state.session.nameShortage.size?`<div class="notice warn">${icon('warn')}<div><b>${SEV.check}</b><p>偽名の候補が足りず、ほかの人と同じ偽名になった人が ${state.session.nameShortage.size} 人います。人を区別したいときは「名前を番号にする」を選んでください。</p></div></div>`:''}
  <div class="actions"><button class="btn" data-a="go2">${icon('back')}設定に戻る</button><span class="sub savehint" id="saveHint">保存するには内容の確認が必要です。</span><button class="btn primary" id="save" data-a="${one?'save1':'saveAll'}" data-i="0" disabled>${icon('save')}${one?'別名で保存':'まとめて保存（zip）'}</button></div></section>`);
  const tick=epoch;
  if(issues.length){
@@ -815,7 +822,7 @@ document.addEventListener('click',async e=>{
  case 'choose':$('file').click();break;
  case 'remove':{
    const i=Number(b.dataset.i);state.files.splice(i,1);state.cur=0;state.sheet=0;
-   for(const id of [...state.changes.keys()]){const [f,...rest]=id.split('/');if(+f===i)state.changes.delete(id);else if(+f>i){state.changes.set([+f-1,...rest].join('/'),state.changes.get(id));state.changes.delete(id)}}
+   state.changes=PZ.editsWithoutFile(state.changes,i);
    // 残ったファイルも作り直して、取り消したファイルの名前や番号を検査・対応表に残さない
    for(const f of state.files){f.output=null;f.prepared=null}
    renumber();upload();break}

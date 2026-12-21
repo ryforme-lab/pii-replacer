@@ -17,6 +17,8 @@ const PZ = (() => {
   const FEMALE = parseDict(PZ_DICT.FEMALE);
   const SURNAME_SET = new Set(SURNAMES.map(x => x.k));
   const GIVEN_SET = new Set([...MALE, ...FEMALE].map(x => x.k));
+  const SURNAME_READ = new Map(SURNAMES.map(x => [x.k, x.r]));
+  const GIVEN_READ = new Map([...MALE, ...FEMALE].map(x => [x.k, x.r]));
 
   // ---------- 文字種 ----------
   const K = '\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uF900-\\uFAFF々〆ヶヵ';      // 漢字
@@ -28,6 +30,11 @@ const PZ = (() => {
   const NOT_NAME_CH = /[者課係所会社局室員職県町庁省団体様殿位等的性用年時分件号階]/;
   // 「〇〇市在住」「〇〇区出身」など、地名＋居住を表す語を含むものは名前ではない
   const NOT_NAME_WORD = /(?:在住|在勤|出身|居住)/;
+  // 氏名の欄に書かれる、人の名前ではない語（合計の行、空席、部門名など）。名前として扱うと、備考の同じ語まで偽名に変わってしまう
+  const NOT_PERSON = new Set(('合計,小計,総計,累計,平均,件数,人数,総数,未定,不明,不在,未記入,未登録,未設定,未入力,未確認,未選択,確認中,調整中,選考中,募集中,採用予定,' +
+    '欠員,欠番,空席,空欄,空白,同上,同左,同右,上記,下記,別紙,別記,省略,匿名,該当,該当無,無記名,全員,各自,各位,一同,複数,複数名,有志,新任,後任,前任,退職,退職済,休職,休職中,' +
+    '総務,人事,経理,営業,広報,企画,法務,財務,事務,事務局,受付,窓口,本社,支社,本部,本店,支店').split(','));
+  const isNotPerson = v => NOT_PERSON.has(String(v == null ? '' : v).replace(/[ \u3000]+/g, ''));
   // 「山田 太郎さん」のように敬称が付いたものは、名前だけのセルではない（文章として扱い、敬称を残して置き換える）
   const HONOR_END = /.(?:さん|さま|様|氏|殿|くん|ちゃん)$/;
   const HONOR = '(?:さん|様|さま|氏|殿|君|くん|ちゃん|先生|課長|部長|係長|班長|室長|局長|所長|次長|参事|主査|主幹|主任|主事|技師|補佐|専門員|委員|会長|社長|副)';
@@ -115,7 +122,7 @@ const PZ = (() => {
   // セルの値が「名前だけ」なら {sei, mei, sep, key, dict} を返す
   function parseName(v) {
     v = String(v == null ? '' : v).trim();
-    if (!v || v.length > 13 || NOT_NAME_WORD.test(v) || HONOR_END.test(v.replace(/^\S+[ \u3000]+/, ''))) return null;
+    if (!v || v.length > 13 || isNotPerson(v) || NOT_NAME_WORD.test(v) || HONOR_END.test(v.replace(/^\S+[ \u3000]+/, ''))) return null;
     const m = /^(\S+)([ \u3000]+)(\S+)$/.exec(v);
     if (m) {
       if (!NAME_CH_RE.test(m[1]) || !NAME_CH_RE.test(m[3]) || !KANJI_START_RE.test(m[1])) return null;
@@ -143,6 +150,11 @@ const PZ = (() => {
       this.seiMap = new Map();    // 元の姓 -> 偽の姓
       this.meiMap = new Map();    // 名だけの列用
       this.usedSei = new Set(); this.usedFull = new Set();
+      this.seiLoad = new Map();   // 偽の姓 -> その姓を使っている人数（かたよらないように選ぶ）
+      this.extraSei = new Set();  // 偽の姓が足りないときに使う、元のデータにもある姓
+      this.nameShortage = new Set(); // ほかの人と同じ偽名になった人
+      this.kana = new Map();      // フリガナの列の元の読み（空白なしのカタカナ）-> 表示用（残っていないかの確認だけに使う）
+      this.readings = new Map();  // 元の名前・姓 -> 元の読み（偽名の読みが偶然同じにならないように避ける）
       this.realKeys = new Set(); this.realSei = new Set();
       this.known = new Map();     // 確定した元の名前 key -> {sei, mei, gender}
       this.dummy = new Map();     // 種類:元の値 -> ダミー
@@ -158,16 +170,19 @@ const PZ = (() => {
     // 偽名・ダミーの対応は、続けて使うファイルの結果が変わらないよう残し、endRun で今回使わなかったものだけ捨てる
     beginRun() {
       this.known.clear(); this.removed.clear(); this.shortIds.clear(); this.reserved.clear();
-      this.realKeys.clear(); this.realSei.clear(); this.touched.clear(); this.gen = (this.gen || 0) + 1;
+      this.realKeys.clear(); this.realSei.clear(); this.touched.clear(); this.kana.clear(); this.readings.clear(); this.nameShortage.clear(); this.gen = (this.gen || 0) + 1;
     }
     // 処理の回の終わり：取り消したファイルや、置き換えなくなった列の元の値を、対応表やメモリに残さない
     endRun() {
       const t = this.touched;
       for (const [m, pre] of [[this.persons, 'n:'], [this.seiMap, 's:'], [this.meiMap, 'm:'], [this.codes, 'c:'], [this.dummy, 'd:']]) for (const k of [...m.keys()]) if (!t.has(pre + k)) m.delete(k);
       t.clear();
+      // 捨てた偽名は、また使えるようにする
+      this.usedFull.clear(); this.seiLoad.clear(); this.usedSei = new Set([...this.seiMap.values()].map(f => f.k));
+      for (const f of this.persons.values()) if (f.mei) { this.usedFull.add(f.sei + f.mei); this.seiLoad.set(f.sei, (this.seiLoad.get(f.sei) || 0) + 1); }
     }
     // 6文字未満は誤検知が多いので覚えない。ただし暗証番号などの列で消した値は4文字から覚える（前後が英数字でない一致だけを探す）
-    noteRemoved(v, kind) { v = String(v == null ? '' : v).trim(); if (v.length >= (HIGH_RISK.has(kind) ? 4 : 6) && !this.removed.has(v)) this.removed.set(v, kind); }
+    noteRemoved(v, kind) { v = String(v == null ? '' : v).trim(); if (v.length >= (HIGH_RISK.has(kind) ? 4 : 6) && (!this.removed.has(v) || (this.removed.get(v) === 'note' && kind !== 'note'))) this.removed.set(v, kind); }
     // 番号の列で分かっている短い番号（4〜5文字。間の空白やハイフンを含む）は別に覚える。金額や日付と重なることがあるので、自動では消さず「確認が必要」として知らせる
     noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && isId(v) && idKey(v).length >= 4) this.shortIds.add(v); }
     codeFor(key) {
@@ -241,12 +256,32 @@ const PZ = (() => {
       this.known.set(p.key, { sei: p.sei, mei: p.mei, gender: gender || '' });
       this.addReal(p.sei, p.mei);
     }
+    // 元のデータのフリガナを覚える（全角・半角・ひらがなの違いはそろえる）
+    noteKana(v, keys) {
+      const hira = kataToHira(String(v == null ? '' : v).normalize('NFKC')).trim(); if (!hira) return;
+      const flat = hiraToKata(stripSp(hira));
+      if (flat.length >= 4 && KANA_ONLY_RE.test(flat)) this.kana.set(flat, hiraToKata(hira));
+      for (const k of keys || []) { if (!this.readings.has(k)) this.readings.set(k, new Set()); for (const p of hira.split(/ +/)) this.readings.get(k).add(p); }
+    }
+    // 偽の姓の候補：元のデータにない姓を使う。人数に対して足りないときだけ、元のデータにもある姓を足す
+    // （姓と名をそろえた偽名が、元のデータにある名前と同じにならないことは fakeFor で確かめる）
+    seiPool() {
+      const free = SURNAMES.filter(s => !this.realSei.has(s.k));
+      const need = Math.min(SURNAMES.length, Math.max(2, Math.ceil(Math.max(this.known.size, this.persons.size) / 60)));
+      const extra = () => SURNAMES.filter(s => this.realSei.has(s.k) && this.extraSei.has(s.k));
+      while (free.length + extra().length < need) this.extraSei.add(this.pick(SURNAMES.filter(s => this.realSei.has(s.k) && !this.extraSei.has(s.k))).k);
+      return free.concat(extra());
+    }
     fakeSei(realSei) {
       this.touched.add('s:' + realSei);
       if (this.seiMap.has(realSei)) return this.seiMap.get(realSei);
-      let c = SURNAMES.filter(s => !this.usedSei.has(s.k) && !this.realSei.has(s.k));
-      if (!c.length) c = SURNAMES.filter(s => !this.realSei.has(s.k));
-      if (!c.length) c = SURNAMES;
+      const kana = realSei.replace(/^カナ:/, ''), reads = this.readings.get('s:' + realSei), own = SURNAME_READ.get(realSei);
+      const differs = s => s.k !== realSei && s.r !== kana && s.r !== own && !(reads && reads.has(s.r));
+      const pool = this.seiPool();
+      let c = pool.filter(differs); if (!c.length) c = SURNAMES.filter(differs);
+      const unused = c.filter(s => !this.usedSei.has(s.k));
+      if (unused.length) c = unused;
+      else { const load = s => this.seiLoad.get(s.k) || 0, min = Math.min(...c.map(load)); c = c.filter(s => load(s) === min); }
       const f = this.pick(c);
       this.usedSei.add(f.k); this.seiMap.set(realSei, f);
       return f;
@@ -255,7 +290,7 @@ const PZ = (() => {
     fakeMeiOnly(realMei, gender) {
       this.touched.add('m:' + realMei);
       if (this.meiMap.has(realMei)) return this.meiMap.get(realMei);
-      const g = this.pick(this.pool(gender)); this.meiMap.set(realMei, g); return g;
+      const own = GIVEN_READ.get(realMei), g = this.pick(this.pool(gender).filter(x => x.k !== realMei && x.r !== own)); this.meiMap.set(realMei, g); return g;
     }
     fakeFor(sei, mei, gender) {
       const key = sei + mei; this.touched.add('n:' + key);
@@ -265,15 +300,19 @@ const PZ = (() => {
       if (!mei) {
         f = { sei: fs.k, seiR: fs.r, mei: '', meiR: '', real: key };
       } else {
-        const pool = this.pool(gender);
+        let pool = this.pool(gender);
+        const reads = this.readings.get('n:' + key), own = GIVEN_READ.get(mei);
+        const differs = x => x.k !== mei && x.r !== mei && x.r !== own && !(reads && reads.has(x.r));
+        const ok = x => differs(x) && !this.realKeys.has(fs.k + x.k) && !this.usedFull.has(fs.k + x.k);
         let g = null;
-        for (let i = 0; i < 80; i++) {
-          g = this.pick(pool);
-          const full = fs.k + g.k;
-          if (!this.realKeys.has(full) && !this.usedFull.has(full)) break;
+        for (let i = 0; i < 80 && !g; i++) { const x = this.pick(pool); if (ok(x)) g = x; }
+        // 見つからなければ残りをすべて調べる。それでも空きがなければ、重なったことを数えて画面で知らせる
+        if (!g) {
+          for (const p of gender ? [pool] : [pool, pool === MALE ? FEMALE : MALE]) { const c = p.filter(ok); if (c.length) { pool = p; g = this.pick(c); break; } }
         }
+        if (!g) { const c = pool.filter(x => differs(x) && !this.realKeys.has(fs.k + x.k)); g = this.pick(c.length ? c : pool); this.nameShortage.add(key); }
         f = { sei: fs.k, seiR: fs.r, mei: g.k, meiR: g.r, real: key, gender: pool === MALE ? 'm' : 'f' };
-        this.usedFull.add(fs.k + g.k);
+        this.usedFull.add(fs.k + g.k); this.seiLoad.set(fs.k, (this.seiLoad.get(fs.k) || 0) + 1);
       }
       this.persons.set(key, f);
       return f;
@@ -750,7 +789,9 @@ const PZ = (() => {
     if (hasKw(h, 'address')) return 'address';
     if (hasKw(h, 'birth')) return 'birth';
     if (hasKw(h, 'id')) return 'id';
-    if (hasKw(h, 'name') && !hasKw(h, 'notName')) return 'full';
+    // 「氏名（4月1日現在）」「氏名（五十音順）」のような日付や並び順のかっこ書きは、名前以外の見出しの判定に使わない
+    const bare = h.replace(/[（(][^（()）]*(?:[0-9０-９]|現在|時点|順)[^（()）]*[)）]/g, '').trim();
+    if (hasKw(bare, 'name') && !hasKw(bare, 'notName')) return 'full';
     if (hasKw(h, 'org')) return 'org';
     if (hasKw(h, 'position')) return 'position';
     if (hasKw(h, 'date')) return 'date';
@@ -1237,6 +1278,9 @@ const PZ = (() => {
       a.action = presetAction('names', a); b.action = presetAction('names', b);
       i++;
     }
+    // 銀行や口座の列がない表の「支店名」は、口座の情報ではなく勤務先の支店とみなす
+    const branch = c => c.role === 'bank' && /支店/.test(c.header) && !/口座|番号|名義|銀行|金融/.test(c.header);
+    if (!list.some(c => c.role === 'bank' && !branch(c))) for (const c of list.filter(branch)) { c.role = 'org'; c.action = presetAction('names', c); }
     sh.columns = list;
     const filled = c => cellText(c, shared).trim() || /<f\b/.test(c.inner);
     const dataRows = rows.filter(r => r.r > headerRow && r.cells.filter(filled).length >= 2).length;
@@ -1252,25 +1296,35 @@ const PZ = (() => {
     for (const sh of model.sheets) {
       const conf = new Map(sh.columns.map(c => [c.col, c]));
       const gcol = sh.columns.find(c => c.role === 'gender');
-      const seiCols = sh.columns.filter(c => c.action === 'fake' && c.role === 'sei');
-      const meiCols = sh.columns.filter(c => c.action === 'fake' && c.role === 'mei');
+      // 「空欄にする」列の名前も、備考などに残らないように集める
+      const hide = c => c.action === 'fake' || c.action === 'clear';
+      const seiCols = sh.columns.filter(c => hide(c) && c.role === 'sei');
+      const meiCols = sh.columns.filter(c => hide(c) && c.role === 'mei');
+      const kanaCols = sh.columns.filter(c => hide(c) && /^kana/.test(c.role));
       for (const row of sh.rows) {
         if (row.r <= sh.headerRow) continue;
         const byCol = new Map(row.cells.map(c => [c.col, c]));
         const g = gcol ? genderOf(cellText(byCol.get(gcol.col), model.shared)) : '';
+        const keys = [], kanas = [];
         for (const c of sh.columns) {
-          if (c.action !== 'fake' || c.role !== 'full') continue;
-          for (const line of splitLines(cellText(byCol.get(c.col), model.shared))) { const p = parseName(line); if (p) session.addKnown(p, g); }
+          if (!hide(c) || c.role !== 'full') continue;
+          for (const line of splitLines(cellText(byCol.get(c.col), model.shared))) { const p = parseName(line); if (p) { session.addKnown(p, g); keys.push('n:' + p.key, 's:' + p.sei); } else if (parseKana(line)) kanas.push(line); }
         }
         for (const sc of seiCols) {
           const mc = nearest(meiCols, sc.col); if (!mc) continue;
           const sei = cellText(byCol.get(sc.col), model.shared).trim(), mei = cellText(byCol.get(mc.col), model.shared).trim();
-          if (sei && mei) session.addKnown({ sei, mei, key: sei + mei }, g);
+          if (sei && mei) { session.addKnown({ sei, mei, key: sei + mei }, g); keys.push('n:' + sei + mei, 's:' + sei); }
         }
+        const kanaOf = c => cellText(byCol.get(c.col), model.shared).trim();
+        for (const c of kanaCols) if (c.role !== 'kanaMei') {
+          const mc = c.role === 'kanaSei' ? nearest(kanaCols.filter(x => x.role === 'kanaMei'), c.col) : null;
+          kanas.push(kanaOf(c) + (mc ? ' ' + kanaOf(mc) : ''));
+        }
+        for (const v of kanas) session.noteKana(v, keys);
       }
       void conf;
     }
-    if (opts && opts.textNames) collectTextNames(model, session);
+    if (opts && opts.textNames) collectTextNames(model, session, opts.entries);
   }
   // 画面に出す名前（シート名・見出しなど）に、電話番号などの名前以外の個人情報が入っていないか
   // 判定のためだけの一時的な対応表を呼び出しごとに作り、見つけた値をあとに残さない
@@ -1284,7 +1338,7 @@ const PZ = (() => {
       const sids = session.shortIds || new Set();
       if (!c || c.gen !== session.gen || c.rs !== session.removed.size || c.ss !== sids.size) {
         c = { gen: session.gen, rs: session.removed.size, ss: sids.size, plain: [], num: [], ids: [] };
-        for (const [v, kind] of session.removed) if (kind !== 'name' && v.length >= 4) {
+        for (const [v, kind] of session.removed) if (kind !== 'name' && kind !== 'note' && v.length >= 4) {
           c.plain.push(v);
           if (kind === 'id' && isId(v)) c.ids.push(idKey(v));
           else if (isNumeric(v)) c.num.push(foldNum(stripSp(v)));
@@ -1329,16 +1383,24 @@ const PZ = (() => {
   }
   // 備考などの文章のセルにある名前（「鈴木 花子さん」「担当：高橋 二郎」など）も、名前の列の名前と同じく全ファイルで置き換える。
   // Word の名前の候補と同じ見つけ方で、姓と名がそろったものだけ使う（「田中さん」のような姓だけは名前の列から分かったときだけ）
-  function collectTextNames(model, session) {
+  // 表より上の行・見出しと、entries があればコメント・ヘッダー・フッター・図形・グラフの文字も調べる
+  function collectTextNames(model, session, entries) {
+    const take = t => { if (t && t.length >= 3) for (const c of findCandidates(t, session, { honorOnly: true })) if (c.kind !== 'known' && c.mei) session.addKnown(c); };
+    const joined = (x, name) => { let s = ''; x.replace(new RegExp('<' + name + '(?:\\s[^>]*)?>([^<]*)</' + name + '>', 'g'), (m, t) => { s += unesc(t); return m; }); return s; };
+    const sheetPaths = new Set(model.sheets.map(sh => sh.path));
+    for (const e of entries || []) {
+      if (sheetPaths.has(e.name)) for (const m of dec(e.data).matchAll(/<(odd|even|first)(Header|Footer)(?:\s[^>]*)?>([\s\S]*?)<\/\1\2>/g)) hfText(unesc(m[3])).split('\n').forEach(take);
+      else if (/^xl\/comments[^/]*\.xml$|^xl\/comments\/[^/]+\.xml$/.test(e.name)) for (const m of dec(e.data).match(/<comment\b[\s\S]*?<\/comment>/g) || []) take(joined(m, 't'));
+      else if (/^xl\/threadedComments\/.*\.xml$/.test(e.name)) for (const m of dec(e.data).matchAll(/<text>([^<]*)<\/text>/g)) take(unesc(m[1]));
+      else if (/^xl\/(?:charts\/chart|drawings\/drawing)[^/]*\.xml$/i.test(e.name)) for (const m of dec(e.data).match(/<a:p\b[\s\S]*?<\/a:p>/g) || []) take(joined(m, 'a:t'));
+    }
     for (const sh of model.sheets) {
       const skip = new Set(sh.columns.filter(c => NAME_ROLES.includes(c.role) || (c.detected && c.action === 'keep')).map(c => c.col));
       for (const row of sh.rows) {
-        if (row.r <= sh.headerRow) continue;
+        const head = row.r <= sh.headerRow;
         for (const cell of row.cells) {
-          if (skip.has(cell.col) || !(cell.t === 's' || cell.t === 'inlineStr')) continue;
-          const t = cellText(cell, model.shared);
-          if (!t || t.length < 3) continue;
-          for (const c of findCandidates(t, session, { honorOnly: true })) if (c.kind !== 'known' && c.mei) session.addKnown(c);
+          if ((!head && skip.has(cell.col)) || !(cell.t === 's' || cell.t === 'inlineStr')) continue;
+          take(cellText(cell, model.shared));
         }
       }
     }
@@ -1435,6 +1497,9 @@ const PZ = (() => {
     return raw.replace(/^<c\b([^>]*?)(\/?)>/, (m, a, sl) => `<c${a.replace(/\s+s="\d+"/, '')} s="${sIdx}"${sl}>`);
   }
 
+  const PERSONAL = new Set([...NAME_ROLES, 'phone', 'email', 'postal', 'address', 'birth', 'id', 'mynumber', 'card', 'bank', 'secret']);
+  // 銀行名・支店名の列（口座番号や名義は含まない）。消した「東京支店」などは個人の情報ではないので、ほかの場所を探さない
+  const isBankName = c => c.role === 'bank' && /銀行|支店|金融機関/.test(c.header) && !/口座|番号|名義/.test(c.header);
   const SOFT_KEEP = ['org', 'position', 'date', 'gender'];
   // ---------- 数式・シート名など、セル以外に残る値 ----------
   // 数式を「"文字列"」の部分とそれ以外に分け、文字列には fnLit、それ以外（セル参照・シート名）には fnRef を当てる
@@ -1539,7 +1604,14 @@ const PZ = (() => {
       }
     }
     report.renamedSheets = renames.size;
-    const fixRef = sheetRefFixer(renames) || (t => t);
+    // テーブルの列名は見出しのセルと同じ文字にそろえ、数式の中の 表[列名] も合わせる
+    const colRenames = new Map();
+    for (const [path, data] of map) if (/^xl\/tables\/[^/]*\.xml$/i.test(path)) {
+      const x0 = dec(data), x = replAttr(x0, /<tableColumn\b[^>]*>/g, 'name', t => { const r = replOther(t); if (r !== t) colRenames.set(t, r); return r; });
+      if (x !== x0) map.set(path, enc(x));
+    }
+    const fixSheet = sheetRefFixer(renames) || (t => t), hasRef = renames.size + colRenames.size > 0;
+    const fixRef = t => { t = fixSheet(t); for (const [o, n] of colRenames) t = t.split('[' + o + ']').join('[' + n + ']').split('[@' + o + ']').join('[@' + n + ']'); return t; };
     const fixFormula = (f, lit) => mapFormula(f, lit, fixRef);
 
     for (const sh of model.sheets) {
@@ -1647,7 +1719,7 @@ const PZ = (() => {
           const sei = text(row, sc.col).trim();
           const mc = nearest(meiCols, sc.col);
           const mei = mc ? text(row, mc.col).trim() : '';
-          if (!sei && !mei) continue;
+          if ((!sei && !mei) || isNotPerson(sei + mei)) continue;
           if (code) {
             setText(row, sc.col, session.codeFor(sei + mei)); report.cells++;
             if (mc && mei) { setText(row, mc.col, ''); person.set(mc.col, null); }
@@ -1661,7 +1733,7 @@ const PZ = (() => {
         }
         for (const mc of meiCols) {
           if (person.has(mc.col)) continue;
-          const mei = text(row, mc.col).trim(); if (!mei) continue;
+          const mei = text(row, mc.col).trim(); if (!mei || isNotPerson(mei)) continue;
           if (code) { setText(row, mc.col, session.codeFor('名:' + mei)); report.cells++; continue; }
           const gm = session.fakeMeiOnly(mei, g); setText(row, mc.col, gm.k); person.set(mc.col, { sei: '', seiR: '', mei: gm.k, meiR: gm.r }); report.cells++;
         }
@@ -1702,14 +1774,15 @@ const PZ = (() => {
             else { setText(row, c.col, r.text); report.generalized++; }
           } else {
             const out = c.action === 'city' ? cityOf(v) : ageBand(v, num, model.date1904, opts.today);
-            session.noteRemoved(v, c.role);
+            // もともと市区町村までの住所は、変えなくてよい値なので「残り」として探さない
+            if (out !== stripSp(nk(v))) session.noteRemoved(v, c.role);
             if (!out) { clearCell(row, c.col); report.cleared++; }
             else { setText(row, c.col, out); report.generalized++; }
           }
         }
         for (const c of cfg.filter(c => c.action === 'clear')) {
           const cell = getCell(row, c.col); if (!cell || cell.newRaw) continue;
-          if (!['org', 'position', 'date', 'gender', 'none', 'text'].includes(c.role)) session.noteRemoved(text(row, c.col), c.role);
+          if (!['org', 'position', 'date', 'gender', 'none', 'text'].includes(c.role) && !(isBankName(c) && !HAS_DIGIT.test(text(row, c.col)))) session.noteRemoved(text(row, c.col), c.role);
           if (c.role === 'id') session.noteShortId(text(row, c.col));
           if (clearCell(row, c.col)) report.cleared++;
         }
@@ -1747,7 +1820,13 @@ const PZ = (() => {
         if (!changes) continue;
         for (const [col, value] of changes) {
           const old = text(row, col);
-          if (old !== value) session.noteRemoved(old,'manual');
+          // 名前や連絡先などの列で直した値は「残り」として探す。備考などの列では、ほかの行にもある決まり文句（3行以上）は探さず、
+          // それ以外は「確認が必要」（note）として知らせる
+          if (old !== value) {
+            const cc = cfg.find(x => x.col === col);
+            if (cc && cc.action !== 'keep' && PERSONAL.has(cc.role)) session.noteRemoved(old, 'manual');
+            else if (data.filter(r => text(r, col).trim() === old.trim()).length < 3) session.noteRemoved(old, 'note');
+          }
           if (value === '') clearCell(row, col);
           else setText(row, col, value);
         }
@@ -1772,12 +1851,12 @@ const PZ = (() => {
       // ヘッダー・フッター
       if (matcher || scrub) xml = xml.replace(/<(odd|even|first)(Header|Footer)(\s[^>]*)?>([\s\S]*?)<\/\1\2>/g, (m, a, b, at, t) => { const u = unesc(t), r = hfMap(u, reps); return r === u ? m : `<${a}${b}${at || ''}>${esc(r)}</${a}${b}>`; });
       // 数式のシート参照、フィルターの条件、入力規則、条件付き書式、リンク先
-      if (renames.size) { xml = replElem(xml, 'f', t => mapFormula(t, null, fixRef)); xml = replAttr(xml, /<hyperlink\b[^>]*>/g, 'location', fixRef); }
+      if (hasRef) { xml = replElem(xml, 'f', t => mapFormula(t, null, fixRef)); xml = replAttr(xml, /<hyperlink\b[^>]*>/g, 'location', fixRef); }
       if (matcher || scrub) {
         xml = replAttr(xml, /<(?:filter|customFilter)\b[^>]*>/g, 'val', repl);
         for (const el of ['formula1', 'formula2', 'formula', 'xm:f']) xml = replElem(xml, el, t => fixFormula(t, repl));
         for (const at of ['promptTitle', 'prompt', 'errorTitle', 'error']) xml = replAttr(xml, /<dataValidation\b[^>]*>/g, at, repl);
-      } else if (renames.size) for (const el of ['formula1', 'formula2', 'formula', 'xm:f']) xml = replElem(xml, el, t => fixFormula(t, null));
+      } else if (hasRef) for (const el of ['formula1', 'formula2', 'formula', 'xm:f']) xml = replElem(xml, el, t => fixFormula(t, null));
       map.set(sh.path, enc(xml));
     }
     if (styler) { map.set(stylesPath, enc(styler.write())); report.markedOverFill = styler.hadFill; report.styleBase = styler.bases(); report.stylesPath = stylesPath; }
@@ -1813,7 +1892,7 @@ const PZ = (() => {
     // ピボットの控えに数値として入った電話番号・番号など：同じダミー（数字だけ）にする。消した値は空にする
     const numLook = new Map();
     for (const [v, kind] of session.removed) {
-      const k = digitKey(v); if (k.length < (HIGH_RISK.has(kind) ? 4 : 6) || !/^[\d\s()+\-ー－−（）]+$/.test(v.normalize('NFKC'))) continue;
+      const k = digitKey(v); if (kind === 'note' || k.length < (HIGH_RISK.has(kind) ? 4 : 6) || !/^[\d\s()+\-ー－−（）]+$/.test(v.normalize('NFKC'))) continue;
       numLook.set(k, () => { const d = kind === 'phone' ? digitKey(session.dummyPhone(v)) : kind === 'id' ? digitKey(session.dummyId(v)) : ''; return d ? d : null; });
     }
     // ブックのシート名・名前の定義、グラフ・図形の文字、ピボットテーブルの控え
@@ -2012,6 +2091,30 @@ const PZ = (() => {
     return list;
   }
 
+  // ---------- 画面の「要確認」と手入力の付け替え ----------
+  // 個人の情報ではない、空欄の代わりの書き方
+  const BLANK_WORD = /^(?:なし|無し|無|未定|不明|未登録|未設定|未記入|該当なし|[-ー‐―−~～*.・\/]+|n\/a|none)$/i;
+  // 置き換えの対象なのに値が変わらなかったセルを、人に確かめてもらう必要があるか。
+  // filled：その列で値の入っている行の数（1行だけだと入れ替えができない）
+  function unchangedNeedsCheck(col, value, filled) {
+    const v = nk(value);
+    if (!v || col.action === 'keep' || BLANK_WORD.test(v)) return false;
+    if (NAME_ROLES.includes(col.role) && isNotPerson(v)) return false; // 「合計」「未定」など
+    if (col.action === 'shuffle') return filled < 2;  // 入れ替えた結果が同じ値になるのは普通のこと
+    if (col.action === 'month') return false;         // もともと月初の日付
+    if (col.action === 'city') return cityOf(v) !== stripSp(v); // もともと市区町村まで
+    return true;
+  }
+  // ファイルを1件取り消したときに、手入力（キーは ファイル/シート/行/列）の番号を詰める
+  function editsWithoutFile(changes, removed) {
+    const out = new Map();
+    for (const [id, value] of changes) {
+      const [f, ...rest] = id.split('/');
+      if (+f !== removed) out.set([+f > removed ? +f - 1 : +f, ...rest].join('/'), value);
+    }
+    return out;
+  }
+
   // ---------- Word ----------
   const WORD_PART_RE = /^word\/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$/;
   const PART_LABEL = n => /document/.test(n) ? '本文' : /header/.test(n) ? 'ヘッダー' : /footer/.test(n) ? 'フッター' : /footnotes/.test(n) ? '脚注' : /endnotes/.test(n) ? '文末脚注' : 'コメント';
@@ -2082,21 +2185,30 @@ const PZ = (() => {
       }
       const num = isNumeric(v), key = num ? foldNum(stripSp(v)) : stripSp(v), min = HIGH_RISK.has(kind) ? 4 : 6;
       if (key.length < min || look.has(key)) continue;
-      look.set(key, { kind, name: kind === 'name' ? v : '' });
-      if (kind !== 'name') labelKeys.push([key, num]);
+      look.set(key, kind === 'note' ? { kind: 'manual', name: '', soft: true } : { kind, name: kind === 'name' ? v : '' });
+      if (kind !== 'name' && kind !== 'note') labelKeys.push([key, num]);
       // 短い値（暗証番号など）は、前後が英数字でない一致だけを数える
       const body = escRe(num ? foldNum(v) : v);
       const left = num && kind === 'secret'
         ? '(?:(?<![0-9A-Za-zＡ-Ｚａ-ｚ])|(?<=[PpＰｐ][IiＩｉ][NnＮｎ]))'
         : '(?<![0-9０-９A-Za-zＡ-Ｚａ-ｚ])';
       (num ? numPats : pats).push(key.length < 6 ? left + body + '(?![0-9０-９A-Za-zＡ-Ｚａ-ｚ])' : body);
-      const dk = digitKey(v); if (dk.length >= min && /^[\d\s()+\-ー－−（）]+$/.test(v.normalize('NFKC'))) numInfo.set(dk, { kind, name: '' });
+      const dk = digitKey(v); if (kind !== 'note' && dk.length >= min && /^[\d\s()+\-ー－−（）]+$/.test(v.normalize('NFKC'))) numInfo.set(dk, { kind, name: '' });
     }
     // 番号の列で分かっている短い番号：前後が数字でない一致を「確認が必要」（soft）として数える（「ID48261」のように英字が付いていても数える）
     for (const v of session.shortIds || []) {
       if (!look.has(foldNum(stripSp(v)))) registerId(v);
     }
-    if (!pats.length && !numPats.length && !ids.size) return [];
+    // 名簿にある名字だけの記載（「田中に確認」など）。地名や会社名のこともあるので「確認が必要」（soft）にする。
+    // 1文字の名字と、偽名として使っている名字は、見分けられないので数えない
+    const fakeSei = new Set([...session.seiMap.values()].map(f => f.k)), seiSet = new Set();
+    for (const [k, p] of session.known) if (p.sei && p.sei.length >= 2 && !fakeSei.has(p.sei) && !(ignore && (ignore.has(k) || ignore.has(p.sei)))) seiSet.add(p.sei);
+    const seiPats = [...seiSet].map(escRe);
+    // フリガナの列の読みが、ほかの場所に書かれているもの。偽名の読みと同じものは数えない
+    const fakeKana = new Set([...session.persons.values()].map(f => hiraToKata((f.seiR || '') + (f.meiR || ''))));
+    const kanaKeys = new Map([...session.kana].filter(([k]) => !fakeKana.has(k) && !look.has(k))); // 上で探す値と同じものは二重に数えない
+    const kanaMax = Math.max(0, ...[...kanaKeys.keys()].map(k => k.length));
+    if (!pats.length && !numPats.length && !ids.size && !seiPats.length && !kanaKeys.size) return [];
     const compile = list => {
       list.sort((a, b) => b.length - a.length);
       const out = [];
@@ -2106,7 +2218,7 @@ const PZ = (() => {
       }
       return out;
     };
-    const res = compile(pats), resN = compile(numPats);
+    const res = compile(pats), resN = compile(numPats), resS = compile(seiPats);
     const matchIds = ids.size ? makeIdMatcher(ids.keys()) : null;
     const hits = new Map();
     // 文字の部分と、属性値（フィルターの条件・シート名・ピボットの控えなど）を別々に調べる
@@ -2156,9 +2268,30 @@ const PZ = (() => {
         addHit(loc, ids.get(key), key);
       });
     };
+    const addSei = (loc, text) => {
+      let full = null;
+      for (const re of resS) for (const m of text.matchAll(re)) {
+        const a = m.index, b = a + m[0].length;
+        // 姓と名がそろった形で残っているものは、上の名前の確認で数えている
+        if (!full) { full = fakeRes.length ? fakeSpans(text) : []; for (const r of res) for (const x of text.matchAll(r)) full.push([x.index, x.index + x[0].length]); }
+        if (!full.some(([s, e]) => s <= a && b <= e)) addHit(loc, { kind: 'name', name: m[0], soft: true, part: 'sei' }, 's:' + m[0]);
+      }
+    };
+    const addKana = (loc, text) => {
+      for (const m of kataOf(text).matchAll(/[ァ-ヺー]+(?: [ァ-ヺー]+)*/g)) {
+        const run = stripSp(m[0]);
+        for (let i = 0; i + 4 <= run.length; i++) for (let n = Math.min(kanaMax, run.length - i); n >= 4; n--) {
+          const k = run.slice(i, i + n); if (!kanaKeys.has(k)) continue;
+          addHit(loc, { kind: 'name', name: kanaKeys.get(k), soft: true }, 'k:' + k); i += n - 1; break;
+        }
+      }
+    };
+    const kataOf = s => hiraToKata(s.normalize('NFKC'));
     const add = (loc, text) => {
       if (!text) return;
       if (res.length) add1(loc, text, res);
+      if (resS.length) addSei(loc, text);
+      if (kanaKeys.size) addKana(loc, text);
       if (!HAS_DIGIT.test(text)) return;
       if (resN.length) add1(loc, foldNum(text), resN);
       if (matchIds) addId(loc, text);
@@ -2283,7 +2416,9 @@ const PZ = (() => {
       if (WORD_PART_RE.test(path)) {
         // Word は段落ごとに調べる。前後の文は出さない（電話番号などが一緒に見えてしまうため）
         let n = 0;
-        x.replace(/<w:p\b[\s\S]*?<\/w:p>/g, m => { n++; const loc = { path, where: `${where}・第${n}段落`, area: where, para: n, order: 200 }; add(loc, plain(m.replace(/<w:tab\/>/g, ' '))); add(loc, attrText(m)); return ''; });
+        const rest = x.replace(/<w:p\b[\s\S]*?<\/w:p>/g, m => { n++; const loc = { path, where: `${where}・第${n}段落`, area: where, para: n, order: 200 }; add(loc, plain(m.replace(/<w:tab\/>/g, ' '))); add(loc, attrText(m)); return '\u0000' + n + '\u0001'; });
+        // 段落の中にテキストボックスがあると、その後ろの文は上の区切りから外れるので、続けて調べる
+        for (const m of rest.matchAll(/\u0000(\d+)\u0001([^\u0000]*)/g)) { const t = plain(m[2].replace(/<w:tab\/>/g, ' ')); if (t.trim()) add({ path, where: `${where}・第${m[1]}段落のテキストボックスの後ろ`, area: where, para: +m[1], order: 200 }, t); }
         continue;
       }
       scan({ path, where, area: where, order: 150 }, x);
@@ -2588,7 +2723,7 @@ const PZ = (() => {
     RULE_KEYS, RULE_LABEL, DEFAULT_RULES, setRules, getRules, sanitizeRules, headerRole, kwTest,
     isEmail, isPhone, isPostal, isAddress, isCard, isMyNumber, isSecretValue, myNumberOk, luhnOk,
     scrubText, cityOf, ageBand, toRomaji, latinFake, parseDateValue,
-    MARK_CATS, markCatOf, parseSheet, applyReps, convertWord, cleanOfficeParts, unmarkXlsx, primeNames, wordCandidates,
+    MARK_CATS, markCatOf, parseSheet, applyReps, convertWord, cleanOfficeParts, unmarkXlsx, primeNames, wordCandidates, unchangedNeedsCheck, editsWithoutFile,
     TEXT_KINDS, TEXT_ACTIONS, TEXT_KIND_LABEL, textKindsFor, kindsForLevel, sanitizeKinds, findReplacements, guessHeaderRow,
     PRESETS, ROLE_ACTIONS, presetAction, applyPreset, presetFromModels, sanitizePreset,
   };

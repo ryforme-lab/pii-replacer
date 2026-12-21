@@ -63,9 +63,42 @@ const PZ = (() => {
   const isNumeric = v => /[0-9０-９]/.test(v) && /^[0-9０-９\s\-‐－−ー()（）+＋]+$/.test(v);
   // 番号の列の値（社員番号など）の照合専用。表示・保存には使わない。
   // 英数字の全角・半角と大文字・小文字をそろえる（foldWide）。照合の鍵（idKey）はハイフンと空白も除く。先頭の0は区別する
-  const foldWide = s => foldNum(s).replace(/[Ａ-Ｚａ-ｚ＿]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).toLowerCase();
-  const idKey = s => foldWide(stripSp(s)).replace(/-/g, '');
+  // 原文上の位置を使うため、小文字化は英字だけに限る。
+  const foldWide = s => foldNum(s).replace(/[Ａ-Ｚａ-ｚ＿]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[A-Z]/g, c => c.toLowerCase());
+  const idKey = s => foldWide(s).replace(/[- ]/g, '');
   const isId = v => HAS_DIGIT.test(v) && /^[a-z0-9_ -]+$/.test(foldWide(v));
+
+  // 登録番号を先頭から1文字ずつたどる。区切りを消さずに読むので、数字の隣接と
+  // ダミーの位置を元の文字列上で判定できる。表記をそろえた後の番号だけを登録する。
+  function makeIdMatcher(keys) {
+    const root = Object.create(null);
+    for (const key of keys) {
+      let node = root;
+      for (const ch of key) node = (node[ch] ||= Object.create(null));
+      node.key = key;
+    }
+    const digit = ch => ch >= '0' && ch <= '9';
+    return (text, found) => {
+      let covered = 0;
+      for (let start = 0; start < text.length; start++) {
+        let node = root[text[start]];
+        if (!node || digit(text[start - 1])) continue;
+        // 「482610 12件」では 4826101 の直後に 2 が続く。先に見つけた
+        // 482610 の境界は有効なので、より長い一致が確定するまで覚えておく。
+        let key = null, end = start;
+        for (let i = start + 1; i < text.length; i++) {
+          const ch = text[i];
+          if (ch === ' ' || ch === '-') continue;
+          node = node[ch];
+          if (!node) break;
+          if (node.key && !digit(text[i + 1])) { key = node.key; end = i + 1; }
+        }
+        // 同じ範囲の内側だけで再度一致したものを二重に数えない。
+        if (key && end > covered) { found(key, start, end); covered = end; }
+      }
+    };
+  }
 
   // ---------- 名前の分解・判定 ----------
   function longestPrefix(s, set, lens) {
@@ -136,7 +169,7 @@ const PZ = (() => {
     // 6文字未満は誤検知が多いので覚えない。ただし暗証番号などの列で消した値は4文字から覚える（前後が英数字でない一致だけを探す）
     noteRemoved(v, kind) { v = String(v == null ? '' : v).trim(); if (v.length >= (HIGH_RISK.has(kind) ? 4 : 6) && !this.removed.has(v)) this.removed.set(v, kind); }
     // 番号の列で分かっている短い番号（4〜5文字。間の空白やハイフンを含む）は別に覚える。金額や日付と重なることがあるので、自動では消さず「確認が必要」として知らせる
-    noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && /[0-9０-９]/.test(v) && /^[0-9０-９A-Za-zＡ-Ｚａ-ｚ\-_‐－ー \u3000]+$/.test(v)) this.shortIds.add(v); }
+    noteShortId(v) { v = String(v == null ? '' : v).trim(); if (v.length >= 4 && v.length < 6 && isId(v) && idKey(v).length >= 4) this.shortIds.add(v); }
     codeFor(key) {
       this.touched.add('c:' + key);
       let c = this.codes.get(key);
@@ -2034,21 +2067,15 @@ const PZ = (() => {
     const numInfo = new Map(); // ピボットの控えの数値用：前の0を除いた数字 -> {kind}
     // 数字だけの値（電話・番号・暗証番号など）は全角・半角をそろえた文字で探す（numPats）。英字を含む値と名前はそのまま探す（pats）
     const numPats = [], labelKeys = []; // labelKeys：画面に出す場所の名前を伏せるかどうかの判定用（前後の文字によらず含まれていれば伏せる）
-    // 番号の列の値は、合言葉などの厳密な一致と分けて探す（ids・idPats）。全角・半角、大文字・小文字をそろえ、
-    // ハイフンは除いて比べ、ハイフンをはさんだ数字は別の並びとして扱う（「1-482610」は見つけ、「12348261099」は数えない）。
-    // 6文字以上は「修正が必要」、4〜5文字は「確認が必要」。同じ鍵になるときは「修正が必要」を優先する
-    const ids = new Map(), idPats = [];
-    const registerId = (v, soft) => {
+    // 番号の重要度は空白・ハイフンを除いた長さで決める。パスワードなどは別に照合する。
+    const ids = new Map();
+    const registerId = v => {
       const key = idKey(v);
-      if (key.length < 4) return;
-      const info = { kind: 'id', name: '', soft: soft || key.length < 6 }, old = ids.get(key);
-      if (old) { if (old.soft && !info.soft) old.soft = false; return; }
-      ids.set(key, info);
-      idPats.push(escRe(key));
+      if (key.length >= 4) ids.set(key, { kind: 'id', name: '', soft: key.length < 6 });
     };
     for (const [v, kind] of session.removed) {
       if (kind === 'id' && isId(v)) {
-        registerId(v, false);
+        registerId(v);
         const dk = digitKey(v);
         if (dk.length >= 6 && isNumeric(v)) numInfo.set(dk, { kind, name: '' });
         continue;
@@ -2067,9 +2094,9 @@ const PZ = (() => {
     }
     // 番号の列で分かっている短い番号：前後が数字でない一致を「確認が必要」（soft）として数える（「ID48261」のように英字が付いていても数える）
     for (const v of session.shortIds || []) {
-      if (!look.has(foldNum(stripSp(v)))) registerId(v, true);
+      if (!look.has(foldNum(stripSp(v)))) registerId(v);
     }
-    if (!pats.length && !numPats.length && !idPats.length) return [];
+    if (!pats.length && !numPats.length && !ids.size) return [];
     const compile = list => {
       list.sort((a, b) => b.length - a.length);
       const out = [];
@@ -2079,7 +2106,8 @@ const PZ = (() => {
       }
       return out;
     };
-    const res = compile(pats), resN = compile(numPats), resId = compile(idPats);
+    const res = compile(pats), resN = compile(numPats);
+    const matchIds = ids.size ? makeIdMatcher(ids.keys()) : null;
     const hits = new Map();
     // 文字の部分と、属性値（フィルターの条件・シート名・ピボットの控えなど）を別々に調べる
     const plain = x => unesc(x.replace(/<[^>]+>/g, ''));
@@ -2095,7 +2123,7 @@ const PZ = (() => {
     for (const [k, d] of session.dummy) if (/^[pie]:/.test(k) && d) fakePats.push(escRe(String(d)));
     fakePats.sort((a, b) => b.length - a.length);
     const fakeRes = [];
-    for (let i = 0; i < fakePats.length; i += 300) fakeRes.push(new RegExp(fakePats.slice(i, i + 300).join('|'), 'gi')); // 番号の照合は小文字にそろえた文字で行うため
+    for (let i = 0; i < fakePats.length; i += 300) fakeRes.push(new RegExp(fakePats.slice(i, i + 300).join('|'), 'gi'));
     const fakeSpans = text => {
       const sp = [];
       for (const re of fakeRes) { re.lastIndex = 0; let m; while ((m = re.exec(text))) { if (!m[0]) { re.lastIndex++; continue; } sp.push([m.index, m.index + m[0].length]); } }
@@ -2117,35 +2145,23 @@ const PZ = (() => {
         }
       }
     };
-    // 番号の列の値：ハイフンと空白を除いた文字で探す（登録側の idKey と同じそろえ方）。
-    // 除いた位置は区切りとして覚え、前後が数字のときは、その間に区切りがある場合だけ数える（「1 482610」は数え、「12482610」は数えない）
+    // セル・シート名・段落など、場所によらず同じ条件で番号を調べる。
     const addId = (loc, text) => {
-      let t = text, cut = null, pos = null; // pos：除いたあとの位置 -> 元の文字の位置（ダミーの位置と比べるため）
-      if (/[- ]/.test(t)) { cut = new Set(); pos = []; let o = ''; for (let i = 0; i < text.length; i++) { const ch = text[i]; if (ch === '-' || ch === ' ') cut.add(o.length); else { pos.push(i); o += ch; } } t = o; }
-      const digitAt = i => i >= 0 && i < t.length && t.charCodeAt(i) >= 48 && t.charCodeAt(i) <= 57;
       let spans = null;
-      for (const re of resId) {
-        re.lastIndex = 0; let m;
-        while ((m = re.exec(t))) {
-          const a = m.index, b = a + m[0].length;
-          if ((digitAt(a - 1) && !(cut && cut.has(a))) || (digitAt(b) && !(cut && cut.has(b)))) { re.lastIndex = a + 1; continue; }
-          const info = ids.get(m[0]); if (!info) continue;
-          // 作ったダミーの一部がたまたま元の番号と同じになったものは数えない
-          if (fakeRes.length) {
-            spans = spans || fakeSpans(text);
-            const oa = pos ? pos[a] : a, ob = pos ? pos[b - 1] + 1 : b;
-            if (spans.some(([s, e]) => s <= oa && ob <= e && (s < oa || ob < e))) continue;
-          }
-          addHit(loc, info, m[0]);
+      matchIds(foldWide(text), (key, a, b) => {
+        if (fakeRes.length) {
+          spans = spans || fakeSpans(text);
+          if (spans.some(([s, e]) => s <= a && b <= e && (s < a || b < e))) return;
         }
-      }
+        addHit(loc, ids.get(key), key);
+      });
     };
     const add = (loc, text) => {
       if (!text) return;
       if (res.length) add1(loc, text, res);
       if (!HAS_DIGIT.test(text)) return;
       if (resN.length) add1(loc, foldNum(text), resN);
-      if (resId.length) addId(loc, foldWide(text));
+      if (matchIds) addId(loc, text);
     };
     const addNum = (loc, x) => { if (numInfo.size) x.replace(/<n\b[^>]*?\bv="([^"]*)"/g, (m, v) => { const info = numInfo.get(digitKey(v)); if (info) addHit(loc, info, 'n:' + digitKey(v)); return m; }); };
     const scan = (loc, x) => { add(loc, plain(x)); add(loc, attrText(x)); };
@@ -2235,11 +2251,6 @@ const PZ = (() => {
           m.replace(/<sheet\b([^>]*)\/?>/g, (t, a) => {
             const name = unesc(attrs(a).name || ''), loc = { path, where: `${n + 1}枚目のシートの名前`, area: 'シート名', sheetIndex: n, order: -1 }; n++;
             add(loc, name);
-            // ラベルでは空白を挟んだ番号も調べる。通常の検査で既に数えた場所は重ねない。
-            if (ids.size && /[ \u3000]/.test(name)) {
-              const label = idKey(name);
-              for (const [k, info] of ids) if (label.includes(k) && !hits.has(loc.path + '\u0000' + loc.where + '\u0000' + k)) addHit(loc, info, k);
-            }
             const ss = stripSp(name), fs = foldNum(ss);
             for (const [k, num] of labelKeys) if ((num ? fs : ss).includes(k) && !hits.has(loc.path + '\u0000' + loc.where + '\u0000' + k)) addHit(loc, look.get(k), k);
             return t;

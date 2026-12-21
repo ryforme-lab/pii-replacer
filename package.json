@@ -1,6 +1,6 @@
 {
   "name": "pii-replacer",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "description": "Excel・Word・CSVの台帳や文章に入っている人名などの個人情報を、架空の値に置き換えるオフラインのHTMLツール",
   "private": true,
   "type": "module",

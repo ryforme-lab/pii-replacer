@@ -207,15 +207,16 @@ function pretty(cell,model){
 // 画面には書き出し対象のXMLから読んだ値を表示する。
 function inspectGrid(sh,si,model,bytes,fi){
  const outgoing=PZ.parseSheet(PZ.dec(bytes)),rows=[];
- let flags=0,changed=0,formulas=0,first=0;
+ let flags=0,changed=0,heads=0,formulas=0,first=0; // heads：見出しと、それより上の行で変わったセル
  const filled=sh.columns.map(c=>sh.rows.filter(r=>r.r>sh.headerRow&&r.cells.some(x=>x.col===c.col&&pretty(x,model).trim())).length);
  if(sh.rows.length!==outgoing.length)throw Error('行数が変わったため出力を中止しました。');
  for(let i=0;i<sh.rows.length;i++){
    const r=sh.rows[i],out=outgoing[i];
    if(out.r!==r.r)throw Error('行の順序を確認できません。');
    for(const c of out.cells)if(/<f\b/.test(c.inner))formulas++;
-   if(r.r<=sh.headerRow||(!r.cells.length&&!out.cells.length))continue;
+   if(!r.cells.length&&!out.cells.length)continue;
    const a=new Map(r.cells.map(c=>[c.col,c])),b=new Map(out.cells.map(c=>[c.col,c]));
+   if(r.r<=sh.headerRow){for(const [col,c] of b)if(pretty(a.get(col),model)!==pretty(c,model))heads++;continue}
    const cells=sh.columns.map((c,j)=>{
      const src=a.get(c.col),dst=b.get(c.col),before=pretty(src,model),after=pretty(dst,model);
      const id=fi+'/'+si+'/'+r.r+'/'+j,diff=before!==after;
@@ -226,7 +227,7 @@ function inspectGrid(sh,si,model,bytes,fi){
    });
    rows.push({r:r.r,cells})
  }
- return {rows,flags,changed,formulas,first}
+ return {rows,flags,changed,heads,formulas,first}
 }
 function readOptions(){
  return {kinds:PZ.textKindsFor(preset()),honorOnly:true,otherCells:presetObj().otherCells!==false,mark:false,today:new Date()}
@@ -267,7 +268,7 @@ async function update(focus='',reset=false,paint=true){
     if(tick!==epoch)return;
     const map=new Map(out.entries.map(e=>[e.name,e.data]));
     const sheets=f.model.sheets.map((sh,k)=>inspectGrid(sh,k,f.model,map.get(sh.path),i));
-    f.output={entries:out.entries,report:out.report,sheets,warnings:[],changed:sheets.reduce((n,x)=>n+x.changed,0)};
+    f.output={entries:out.entries,report:out.report,sheets,warnings:[],changed:sheets.reduce((n,x)=>n+x.changed,0),heads:sheets.reduce((n,x)=>n+x.heads,0)};
   }
   if(tick!==epoch)return;
   session.endRun();
@@ -302,7 +303,7 @@ function reheader(){
 function drawTable(focus='',reset=false){
  const old=$('tablebox'),scrollX=reset?0:old?.scrollLeft||0,scrollY=reset?0:old?.scrollTop||0;
  const {file,before}=state,sh=activeSheet(),cols=sh.columns;
- const {rows,flags,changed}=state.stats;
+ const {rows,flags,changed,heads}=state.stats,headNote=heads?`（ほかに見出しなど ${heads}件）`:'';
  if(!flags)state.flag=false;
  const filtered=rows.filter(r=>!state.flag||r.cells.some(c=>c.warn));
  const pageSize=50,pages=Math.max(1,Math.ceil(filtered.length/pageSize));
@@ -326,11 +327,11 @@ function drawTable(focus='',reset=false){
  const c=r.cells[j],v=before?c.before:c.after,desc=`${r.r}行 ${cols[j].header||cols[j].letter} ${c.warn?'要確認 ':c.changed?'変更あり ':''}${v||'空欄'} 詳細を開く`;
  return `<td class="${c.warn?'issue':c.changed?'modified':''}"><button id="cell${c.id}" data-a="cell" data-idx="${r.r},${j}" aria-label="${esc(desc)}">${c.warn?icon('warn',16):''}<span class="${!v?'empty':''}">${esc(v||'（空欄）')}</span></button></td>`
  }).join('')}</tr>`).join('')}</tbody></table>`}
- </div><div class="between info"><div class="row"><span><strong>${filtered.length} 行</strong>${paging}</span><span class="inline"><i class="swatch"></i>変更 ${changed}件</span><span class="inline"><i class="swatch amber"></i>要確認 ${flags}件</span></div><button class="link sub" style="min-height:22px;font-size:13px" id="headerBtn" data-a="header">${sh.headerRow?'見出し '+sh.headerRow+' 行目':'見出しなし'} ${icon('edit',14)}</button></div>`;
+ </div><div class="between info"><div class="row"><span><strong>${filtered.length} 行</strong>${paging}</span><span class="inline"><i class="swatch"></i>変更 ${changed}件${headNote}</span><span class="inline"><i class="swatch amber"></i>要確認 ${flags}件</span></div><button class="link sub" style="min-height:22px;font-size:13px" id="headerBtn" data-a="header">${sh.headerRow?'見出し '+sh.headerRow+' 行目':'見出しなし'} ${icon('edit',14)}</button></div>`;
  $('tablebox').scrollLeft=scrollX;$('tablebox').scrollTop=scrollY;
  if(focus)($(focus)||$('tablebox')).focus({preventScroll:true});
  $('footnote').textContent=flags?'黄色のセルは自動で置き換えられませんでした。':state.custom?'列ごとに変更した設定を使用中です。':'表示中の範囲を確認してください。未検出の情報が残る場合があります。';
- $('live').textContent=`変更 ${changed}件、要確認 ${flags}件。${filtered.length}行を表示中。`;
+ $('live').textContent=`変更 ${changed}件${headNote}、要確認 ${flags}件。${filtered.length}行を表示中。`;
 }
 function edit(btn){
  const [n,j]=btn.dataset.idx.split(',').map(Number),cell=state.stats.rows.find(row=>row.r===n).cells[j],col=activeSheet().columns[j];
@@ -420,7 +421,7 @@ function keepWarnings(file,out){
   const kept=file.cands.filter(c=>exOf(file).has(c.key)).map(c=>c.mei?c.sei+' '+c.mei:c.sei);
   W.add('check',`置き換えないことにした名前の候補があります（${kept.slice(0,5).join('、')}${kept.length>5?` ほか${kept.length-5}件`:''}）。残してよい名前か確認してください。`)
  }
- if(!out.changed)W.add('check','表のデータまたは本文の変更が0件です。見出しや処理対象を確認してください。');
+ if(!out.changed&&!out.heads)W.add('check','表のデータまたは本文の変更が0件です。見出しや処理対象を確認してください。');
  return W
 }
 // 同じ種類のシートごとの注意は1行にまとめ、シートの一覧は開いて見られるようにする
@@ -571,7 +572,7 @@ async function prepareDownload(file,out,session){
  return {bytes,warnings:warnings.items,notes,leaks,soft}
 }
 const list=a=>`<ul style="margin:0;padding-left:1.4em">${a.map(t=>`<li>${esc(t)}</li>`).join('')}</ul>`;
-const summaryOf=f=>f.doc?`本文・ヘッダーなどで ${f.output.changed} か所を変更`:`${f.output.sheets.length} シート・全 ${f.output.sheets.reduce((n,s)=>n+s.rows.length,0)} 行のうち ${f.output.changed} セルを変更`;
+const summaryOf=f=>f.doc?`本文・ヘッダーなどで ${f.output.changed} か所を変更`:`${f.output.sheets.length} シート・全 ${f.output.sheets.reduce((n,s)=>n+s.rows.length,0)} 行${f.output.heads?`・見出しなど ${f.output.heads} セル、データ行 `:'のうち '}${f.output.changed} セルを変更`;
 function checksHtml(f,i,data){
  const by=v=>data.warnings.filter(w=>w.sev===v),fix=by('fix'),check=by('check'),info=by('info');
  const infoN=lineCount(info)+data.notes.length;

@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;connect-src 'none';form-action 'none';base-uri 'none'">
-<meta name="version" content="0.4.13">
+<meta name="version" content="0.4.14">
 <title>個人情報置き換えツール</title>
 <style>
 /*!
-個人情報置き換えツール（pii-replacer） 0.4.13
+個人情報置き換えツール（pii-replacer） 0.4.14
 MIT License
 
 Copyright (c) 2026 ryuforme-lab
@@ -837,21 +837,32 @@ const PZ = (() => {
       }
       return false;
     };
+    // 返り値：名前らしい文字。'' は偽名・分かっている名前・普通の言葉、null は判断できないもの
     const judge = (raw, before) => {
       const parts = raw.split(/[ \u3000]+/);
       if (parts.length > 1 && notLeftName(parts[0])) parts.shift(); // 「総務課 東雲さん」
       const last = parts[parts.length - 1], key = parts.join('');
       if (/^[おご]$/.test(before) && key.length <= 2) return null; // 「お客様」「ご主人様」
-      if (notLeftName(last) || notLeftName(key) || LEFT_KANA.test(last)) return null;
+      if (LEFT_KANA.test(last)) return null;
+      if (notLeftName(last) || notLeftName(key)) return '';
       if (parts.length === 1 && !KANJI_START_RE.test(last)) return null;
-      if (known.has(key) || (ignore && ignore.has(key)) || isFake(key)) return null;
+      if (known.has(key) || (ignore && ignore.has(key)) || isFake(key)) return '';
       return parts.join(' ');
     };
     return text => {
-      const out = [], seen = [];
+      const out = [], seen = [], done = [];
       const put = (m, at, name) => { if (name && !seen.some(([a, b]) => at < b && at + m.length > a)) { seen.push([at, at + m.length]); out.push(name); } };
-      for (const m of text.matchAll(LEFT_HONOR_RE)) put(m[1], m.index, judge(m[1], text[m.index - 1] || ''));
-      for (const m of text.matchAll(LEFT_LABEL_RE)) if (!LEFT_NOTE.test(m[1])) put(m[1], m.index + m[0].length - m[1].length, judge(m[1], ''));
+      for (const m of text.matchAll(LEFT_HONOR_RE)) {
+        const name = judge(m[1], text[m.index - 1] || ''), end = m.index + m[0].length;
+        put(m[1], m.index, name);
+        // 「担当：（偽名）様」を、見出しの後ろの名前「（偽名）様」として数え直さない。「君江」のように名前が続く「君」は敬称とみなさない
+        if (name === '' && !(m[0].endsWith('君') && KANJI_START_RE.test(text.slice(end, end + 1)))) done.push([m.index, end]);
+      }
+      for (const m of text.matchAll(LEFT_LABEL_RE)) {
+        const end = m.index + m[0].length, at = end - m[1].length;
+        if (m[1].endsWith('人物') && /^\d{4}/.test(text.slice(end))) continue; // 名前の代わりに付けた記号「人物0001」
+        if (!LEFT_NOTE.test(m[1]) && !done.some(([a, b]) => at < b && end > a)) put(m[1], at, judge(m[1], ''));
+      }
       return out;
     };
   }

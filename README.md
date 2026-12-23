@@ -160,7 +160,7 @@ python3 と openpyxl・python-docx が入っていれば、テストは出来た
 
 ## 開発について
 
-このツールは、作者（ryuforme-lab）が仕様を決め、動作の確認と判断を行いながら、AI のコーディング支援ツールである Claude（Anthropic）と Codex（OpenAI）を使って作りました。画面（UI）は Codex が作った案を土台にしています。
+このツールは、作者（ryforme-lab）が仕様を決め、動作の確認と判断を行いながら、AI のコーディング支援ツールである Claude（Anthropic）と Codex（OpenAI）を使って作りました。画面（UI）は Codex が作った案を土台にしています。
 
 ## ライセンス
 

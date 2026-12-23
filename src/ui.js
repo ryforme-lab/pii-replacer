@@ -345,6 +345,7 @@ function edit(btn){
  <div class="between wrap"><button class="link" data-a="empty">空欄にする</button>${state.changes.has(cell.id)?'<button class="link" data-a="undo">手入力を取り消す</button>':''}</div>
  <p class="sub">このセルだけに反映します。氏名と読みも確認してください。</p>${end('apply','変更を反映','キャンセル')}`)
 }
+const PASTE_NOTE='自動検出には見落としがあります。コピー前に内容を確認してください。';
 function textPage(doc=false,reprocess=true){
  page(doc?2:4,`<section class="work screen"><div class="headline"><h1>${doc?'置き換え方を選ぶ':'文章を貼り付ける'}</h1>
  ${doc?fileSwitch():'<button class="link" data-a="example">サンプルの文章を使う</button>'}</div>
@@ -355,7 +356,7 @@ function textPage(doc=false,reprocess=true){
  <div class="copytext" id="converted" tabindex="0"></div></div>
  </div>${doc?`<details class="cands" id="cands"><summary id="candSum">名前の候補</summary><div class="candbody"><p class="sub">チェックを外した名前は、このWordファイルでだけ置き換えません。手で追加した名前は、読み込んだすべてのファイルで置き換えます。</p><ul class="candlist" id="candList"></ul>
  <div class="row addrow"><input type="text" id="addName" autocomplete="off" spellcheck="false" maxlength="13" placeholder="例：山田 太郎" aria-label="見落とした名前"><button class="btn" data-a="addName">${icon('plus',17)}名前を追加</button></div></div></details>`:''}</div></section>
- ${doc?backbar('図形や画像、リンク先などはプレビューの対象外です。'):`<div class="actions"><button class="btn" data-a="home">${icon('back')}戻る</button><span class="sub">自動検出には見落としがあります。コピー前に内容を確認してください。</span><button class="btn primary" id="copy" data-a="copy">${icon('copy')}変更後をコピー</button></div>`}`);
+ ${doc?backbar('図形や画像、リンク先などはプレビューの対象外です。'):`<div class="actions"><button class="btn" data-a="home">${icon('back')}戻る</button><span class="sub" id="pasteNote" role="status">${PASTE_NOTE}</span><button class="btn primary" id="copy" data-a="copy">${icon('copy')}変更後をコピー</button></div>`}`);
  if(!doc)textUpdate();else if(reprocess||state.files.some(f=>!f.output))update();else draw()
 }
 const exOf=f=>f.exclude||(f.exclude=new Set());
@@ -388,6 +389,9 @@ function textUpdate(){
  for(const r of reps){out+=esc(s.slice(pos,r.from))+'<mark>'+esc(r.rep)+'</mark>';pos=r.to}
  $('converted').innerHTML=s?out+esc(s.slice(pos)):'<span class="sub">入力すると、ここに結果が表示されます。</span>';
  $('textCount').textContent=s?`変更 ${reps.length}件`:'';
+ // 敬称の前などに残った名前らしい文字があれば、コピーの前に知らせる
+ const left=kinds.name==='keep'?[]:[...new Set(PZ.makeLeftNameFinder(session)(state.result))];
+ if($('pasteNote'))$('pasteNote').textContent=left.length?`名前らしい文字が残っています：${left.slice(0,3).join('、')}${left.length>3?` ほか${left.length-3}件`:''}。コピー前に確認してください。`:PASTE_NOTE;
  if($('copy'))$('copy').disabled=!s.trim();
  refreshMap()
 }
@@ -449,9 +453,10 @@ function warnLines(items){
 const KIND_LABEL={name:'名前',phone:'電話番号',email:'メール',address:'住所',postal:'郵便番号',birth:'生年月日',id:'番号',mynumber:'マイナンバー',card:'カード番号',bank:'口座',secret:'パスワードなど',manual:'手で直した値'};
 // 番号の列で分かっている短い番号（soft）は、金額や日付と重なることがあるので「確認が必要」に分ける
 function recheck(entries,session,W,ignore,model){
- const hits=PZ.leakScan(entries,session,ignore,{model}),hard=hits.filter(h=>!h.soft),soft=hits.filter(h=>h.soft);
+ const hits=PZ.leakScan(entries,session,ignore,{model,honor:PZ.textKindsFor(preset()).name!=='keep'}),hard=hits.filter(h=>!h.soft),soft=hits.filter(h=>h.soft);
  if(hard.length)W.add('fix',`置き換えたはずの元の値が、まだ ${hard.length} か所に残っています。下の一覧で場所を確認し、直してください。`);
- const names=soft.filter(h=>h.kind==='name').length,manual=soft.filter(h=>h.kind==='manual').length,nums=soft.length-names-manual;
+ const honor=soft.filter(h=>h.honor).length,names=soft.filter(h=>h.kind==='name'&&!h.honor).length,manual=soft.filter(h=>h.kind==='manual').length,nums=soft.length-names-manual-honor;
+ if(honor)W.add('check',`敬称（さん・様など）の前や「担当者：」などの後ろに、名前らしい文字が ${honor} か所残っています。辞書にない名前は自動で置き換えられません。人の名前なら、下の一覧から直してください。`);
  if(names)W.add('check',`名簿にある名字や読みと同じ文字が、ほかの場所に ${names} か所あります。地名や会社名のこともあるので、下の一覧で確認してください。`);
  if(manual)W.add('check',`手で直したセルの元の値と同じ文字が、ほかの場所に ${manual} か所あります。同じように直す必要があるか、下の一覧で確認してください。`);
  if(nums)W.add('check',`番号の列の元の番号と同じ数字が、ほかの場所に ${nums} か所あります。金額や日付などの一部のこともあるので、下の一覧で確認してください。`);

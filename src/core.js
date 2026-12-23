@@ -505,6 +505,51 @@ const PZ = (() => {
     cands.sort((a, b) => a.from - b.from);
     return cands;
   }
+  // ---------- 置き換えたあとに残った、名前らしい文字 ----------
+  // 名字も名前も辞書にない人は、敬称が付いていても自動では置き換えない。出力に残った「東雲 千鶴さん」「担当者：綾小路 隼」などを
+  // 「確認が必要」で知らせるために探す。「お客様」「患者さん」「仕様」のような普通の言葉は除く
+  const LEFT_WORDS = new Set(('皆,客,奥,娘,息子,嫁,孫,母,父,兄,姉,弟,妹,夫,妻,叔父,叔母,伯父,伯母,祖父,祖母,坊,爺,婆,赤,子,親,旦那,女将,大家,神,仏,王,王子,王女,姫,殿,若,上,何,外,別,他,隣,某,諸,両,彼,各,貴,左,' +
+    '同,多,一,異,有,模,空模,雨模,宮,沈,拝,本,御,正,湯,主,暴,細,摂,華,源,平,世間,全員,一同,有志,先方,相手,相手方,親御,巡査,警官,医者,大工,看板,銀行,警察,消防,役場,学校,病院').split(','));
+  const LEFT_TAIL = new RegExp('(?:^(?:株式|有限|合同)会社.*|[者員師客社店課係局署庁校会先位仕同神]|.{2,}[室所市県院館省団組]|模|' +
+    '(?:総務|営業|経理|人事|企画|開発|製造|技術|業務|管理|広報|事業|本|支)部|(?:幼稚|保育|学|公|動物)園|[社課部係院会所局室班店校園館場町市村隊船組団次事駅]長|' +
+    '(?:本|主|婦|夫|友|知|隣|職|芸|新|成|老|住|役|商|管理|世話|料理)人|(?:学|先|新入|卒業|受講|研修|実習)生|(?:運転|助|選|歌|騎|相|若)手|(?:八百|花|本|酒|肉|魚|薬|床|質|不動産|電気|水道|料理|菓子|問|植木)屋|' +
+    '主任|主査|主幹|主事|教授|補佐|担当|代表|大臣|秘書|監督|店主|家族|両親|夫妻|夫婦|親子|子供|息子|旦那|企業|工業|商業|産業|興業|建設|商事|銀行|組合|支所)$');
+  const LEFT_NOTE = /参照|確認|記入|記載|以下|未定|不在|不明|予定|調整|担当|募集|当番|全員|事務|受付|窓口|一覧|必要|省略/;
+  const LEFT_KANA = /(?:みな|たく|おく|おば|おじ|とう|かあ|にい|ねえ|じい|ばあ|むすこ|むすめ)$/;
+  const LEFT_HONOR_RE = new RegExp(`([${K}]{1,8}(?:[ \\u3000]+[${K}${KANA}]{1,5})?)[ \\u3000]*(?:さん|さま|くん|ちゃん|様(?![子式々相態変])|氏(?![名族神子])|殿(?![堂下様])|君(?![主臨]))`, 'g');
+  const LEFT_LABEL_RE = new RegExp(`(?:担当者?|氏名|作成者|申請者|報告者|起案者|承認者|記入者|責任者|連絡者|名前)[ \\u3000\\t]*[：:][ \\u3000\\t]*([${K}]{2,8}(?:[ \\u3000]+[${K}${KANA}]{1,5})?|[${K}][ \\u3000]+[${K}${KANA}]{1,5})`, 'g');
+  const notLeftName = v => LEFT_WORDS.has(v) || LEFT_TAIL.test(v) || isNotPerson(v) || NOT_NAME_WORD.test(v);
+  // session で作った偽名と、名簿などで分かっている名前（別の確認で数える）は除く。返り値：文字列 -> 名前らしい文字の配列
+  function makeLeftNameFinder(session, ignore) {
+    const full = new Set(), sei = new Set(), known = new Set();
+    for (const f of session.persons.values()) { if (f.mei) { full.add(f.sei + f.mei); known.add(f.mei); } if (f.sei) sei.add(f.sei); }
+    for (const f of session.seiMap.values()) if (f.k) sei.add(f.k);
+    for (const [k, p] of session.known) { known.add(k); if (p.sei) known.add(p.sei); }
+    const isFake = v => {
+      for (let n = 1; n <= v.length; n++) {
+        const end = v.slice(-n), rest = v.slice(0, -n);
+        if (full.has(end) || (sei.has(end) && (n > 1 || !rest || notLeftName(rest)))) return true;
+      }
+      return false;
+    };
+    const judge = (raw, before) => {
+      const parts = raw.split(/[ \u3000]+/);
+      if (parts.length > 1 && notLeftName(parts[0])) parts.shift(); // 「総務課 東雲さん」
+      const last = parts[parts.length - 1], key = parts.join('');
+      if (/^[おご]$/.test(before) && key.length <= 2) return null; // 「お客様」「ご主人様」
+      if (notLeftName(last) || notLeftName(key) || LEFT_KANA.test(last)) return null;
+      if (parts.length === 1 && !KANJI_START_RE.test(last)) return null;
+      if (known.has(key) || (ignore && ignore.has(key)) || isFake(key)) return null;
+      return parts.join(' ');
+    };
+    return text => {
+      const out = [], seen = [];
+      const put = (m, at, name) => { if (name && !seen.some(([a, b]) => at < b && at + m.length > a)) { seen.push([at, at + m.length]); out.push(name); } };
+      for (const m of text.matchAll(LEFT_HONOR_RE)) put(m[1], m.index, judge(m[1], text[m.index - 1] || ''));
+      for (const m of text.matchAll(LEFT_LABEL_RE)) if (!LEFT_NOTE.test(m[1])) put(m[1], m.index + m[0].length - m[1].length, judge(m[1], ''));
+      return out;
+    };
+  }
   function groupCandidates(cands) {
     const map = new Map();
     const rank = { known: 0, clue: 1, dict: 2, manual: 3 };
@@ -2379,7 +2424,9 @@ const PZ = (() => {
     const fakeKana = new Set([...session.persons.values()].map(f => hiraToKata((f.seiR || '') + (f.meiR || ''))));
     const kanaKeys = new Map([...session.kana].filter(([k]) => !fakeKana.has(k) && !look.has(k))); // 上で探す値と同じものは二重に数えない
     const kanaMax = Math.max(0, ...[...kanaKeys.keys()].map(k => k.length));
-    if (!pats.length && !numPats.length && !ids.size && !seiPats.length && !kanaKeys.size && !finders.length) return [];
+    // ctx.honor：名前を置き換える設定のとき、敬称の前などに残った名前らしい文字も「確認が必要」（soft）で知らせる
+    const leftNames = ctx && ctx.honor ? makeLeftNameFinder(session, ignore) : null;
+    if (!pats.length && !numPats.length && !ids.size && !seiPats.length && !kanaKeys.size && !finders.length && !leftNames) return [];
     const compile = list => {
       list.sort((a, b) => b.length - a.length);
       const out = [];
@@ -2397,7 +2444,7 @@ const PZ = (() => {
     const attrText = x => { const a = []; x.replace(/<[^>]+>/g, t => { t.replace(/="([^"]*)"/g, (m, v) => { a.push(unesc(v)); return m; }); return t; }); return a.join('\n'); };
     const addHit = (loc, info, key) => {
       const id = loc.path + '\u0000' + loc.where + '\u0000' + key;
-      const h = hits.get(id) || Object.assign({ kind: info.kind, name: info.name, count: 0 }, info.soft ? { soft: true } : {}, loc);
+      const h = hits.get(id) || Object.assign({ kind: info.kind, name: info.name, count: 0 }, info.soft ? { soft: true } : {}, info.part === 'honor' ? { honor: true } : {}, loc);
       h.count++; hits.set(id, h);
     };
     // 作った偽名・ダミーの一部が、たまたま元の名前や番号と同じになったものは残りとして数えない（偽名全体が元の名前と同じときは数える）
@@ -2479,6 +2526,7 @@ const PZ = (() => {
       if (res.length) add1(loc, text, res);
       if (resS.length) addSei(loc, text);
       if (kanaKeys.size) addKana(loc, seg);
+      if (leftNames && !attr && !loc.kept && !loc.phon && !NOT_CONTENT.test(loc.path)) for (const n of leftNames(seg)) addHit(loc, { kind: 'name', name: n, soft: true, part: 'honor' }, 'h:' + stripSp(n));
       if (!HAS_DIGIT.test(text)) return;
       if (resN.length) add1(loc, foldNum(text), resN);
       if (matchIds) addId(loc, text);
@@ -2849,12 +2897,36 @@ const PZ = (() => {
     return n;
   }
 
+  // Excel のブックに残る「ファイルの場所」と、ピボットテーブルを最後に更新した人の名前を消す。
+  // ・リンクした画像・ほかのブックへのリンクなどは、フォルダを消してファイル名だけにする。Excel は同じドライブのブックを
+  //   「/Users/名前/…」、近くのフォルダを「架空課/別冊.xlsx」のように書くので、ウェブの場所以外はどの書き方も対象にする
+  // ・ピボットの控えの refreshedBy には、Office のユーザー名が入る（省略できる項目なので外す）
+  function dropExcelTraces(parts) {
+    let paths = 0, users = 0;
+    if (!parts.has('xl/workbook.xml')) return { paths, users };
+    for (const path of [...parts.keys()]) {
+      const rels = /^xl\/(?:.*\/)?_rels\/[^/]+\.rels$/i.test(path);
+      if (!rels && !/^xl\/pivotCache\/[^/]+\.xml$/i.test(path)) continue;
+      const x0 = dec(parts.get(path));
+      const x = rels ? x0.replace(/<Relationship\b[^>]*?(?:\/>|>\s*<\/Relationship>)/g, tag => {
+        const a = attrs(tag);
+        if (!/^external$/i.test(a.TargetMode || '') || /\/hyperlink$/i.test(a.Type || '')) return tag;
+        const raw = (/\bTarget="([^"]*)"/.exec(tag) || [, ''])[1];
+        if (/^(?!file:)[a-z][a-z0-9+.-]+:/i.test(raw) || !/[\\/]/.test(raw)) return tag;
+        paths++; return tag.replace(/\bTarget="[^"]*"/, () => `Target="${baseName(raw)}"`);
+      }) : x0.replace(/<pivotCacheDefinition\b[^>]*>/, tag => tag.replace(/\srefreshedBy=(?:"[^"]*"|'[^']*')/, () => { users++; return ''; }));
+      if (x !== x0) parts.set(path, enc(x));
+    }
+    return { paths, users };
+  }
+
   // Office 共通。表示文字を変換した後で、リンクと文書プロパティを処理する。
   function cleanOfficeParts(entries) {
     const parts = entriesToMap(entries);
     if (parts.size !== entries.length) throw Error('同じ名前の部品が重複しているため、保存できません。');
     const warnings = new Set(), notes = [];
-    const paths = dropWordPaths(parts);
+    const excel = dropExcelTraces(parts), paths = dropWordPaths(parts) + excel.paths;
+    if (excel.users) notes.push('ピボットテーブルを最後に更新した人の名前を ' + excel.users + ' 件削除しました。');
     if (paths) notes.push('テンプレートやリンク先など、ファイルの場所（フォルダのパス）の記録を ' + paths + ' 件削除しました。');
     const parser = new DOMParser(), writer = new XMLSerializer();
     const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -2961,7 +3033,7 @@ const PZ = (() => {
   return {
     SURNAMES, MALE, FEMALE, Session, parseName, splitBySurname, parseKana, renderKana, kanaStyle,
     buildMatcher, findReplacements, replaceText, findCandidates, groupCandidates,
-    unzip, zip, crc32, loadXlsx, reanalyzeSheet, cellText, collectXlsxNames, riskyText, reserveOriginals, dropReservedClashes, processXlsx,
+    makeLeftNameFinder, unzip, zip, crc32, loadXlsx, reanalyzeSheet, cellText, collectXlsxNames, riskyText, reserveOriginals, dropReservedClashes, processXlsx,
     loadDocx, docxPlainText, leakScan, dec, enc,
     loadCsv, writeCsv, parseCsv, detectCsvEncoding, encodeText, CSV_ENCODING_LABEL,
     RULE_KEYS, RULE_LABEL, DEFAULT_RULES, setRules, getRules, sanitizeRules, headerRole, kwTest,

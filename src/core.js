@@ -1440,6 +1440,45 @@ const PZ = (() => {
 
   function numCell(ref, s, v) { return `<c r="${ref}"${s != null ? ` s="${s}"` : ''}><v>${v}</v></c>`; }
   const isNumCell = c => !!c && (!c.t || c.t === 'n') && /<v>/.test(c.inner);
+  // 番号の列にあっても、数字も英字もない値（表の下の「合計」「総務課の人数」など）は番号として扱わない
+  const notIdLike = v => !/[0-9A-Za-z]/.test(String(v == null ? '' : v).normalize('NFKC'));
+  // 数字と記号だけの値（件数・金額などの計算結果）。名前の列にあっても名前ではない
+  const numberOnly = v => /^[-+−△▲]?[\d.,\s]*\d[\d.,\s]*[%％]?$/.test(String(v == null ? '' : v).normalize('NFKC').trim());
+  // 計算の順番の控え（calcChain）を外す。数式を値に変えたセルを指したままだと、Excel が開くときに「修復」を求める。
+  // 外しておけば Excel が作り直す。関連付けと部品の一覧からも消す
+  function dropCalcChain(map) {
+    const gone = new Set();
+    for (const [path, data] of map) {
+      const m = /^(.*\/)?_rels\/[^/]*\.rels$/i.exec(path);
+      if (!m) continue;
+      const x0 = dec(data);
+      const x = x0.replace(/<Relationship\b[^>]*?(?:\/>|>\s*<\/Relationship>)/g, tag => {
+        const a = attrs(tag);
+        if (!/\/calcChain$/i.test(a.Type || '') || /^external$/i.test(a.TargetMode || '')) return tag;
+        gone.add(relsTarget(m[1] || '', a.Target || '')); return '';
+      });
+      if (x !== x0) map.set(path, enc(x));
+    }
+    for (const path of [...map.keys()]) if (/^xl\/calcChain\.xml$/i.test(path)) gone.add(path);
+    if (!gone.size) return;
+    for (const path of gone) map.delete(path);
+    const ct = '[Content_Types].xml';
+    if (map.has(ct)) {
+      const x0 = dec(map.get(ct));
+      const x = x0.replace(/<Override\b[^>]*?(?:\/>|>\s*<\/Override>)/g, tag => gone.has((attrs(tag).PartName || '').replace(/^\//, '')) ? '' : tag);
+      if (x !== x0) map.set(ct, enc(x));
+    }
+  }
+  // ブックに残る「最後に保存したフォルダ」（C:\Users\名前\… のようにユーザー名を含む）を消す
+  function dropSavedPath(map) {
+    for (const [path, data] of map) {
+      if (!/^xl\/workbook\.xml$/i.test(path)) continue;
+      const x0 = dec(data);
+      const x = x0.replace(/<mc:AlternateContent\b[^>]*>\s*<mc:Choice\b[^>]*>\s*<x15ac:absPath\b[^>]*?(?:\/>|>\s*<\/x15ac:absPath>)\s*<\/mc:Choice>\s*<\/mc:AlternateContent>/g, '')
+        .replace(/<x15ac:absPath\b[^>]*?(?:\/>|>\s*<\/x15ac:absPath>)/g, '');
+      if (x !== x0) map.set(path, enc(x));
+    }
+  }
   // Excel の日付のシリアル値 ⇔ 年月日
   function serialOf(y, m, d, date1904) { return Math.round((Date.UTC(y, m - 1, d) - (date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30))) / 864e5); }
   function monthOnly(v, isNum, date1904) {
@@ -1481,15 +1520,32 @@ const PZ = (() => {
     const xfs = xfsM[1].match(/<xf\b[^>]*\/>|<xf\b[^>]*>[\s\S]*?<\/xf>/g) || [];
     const fillId = {}, newFills = [], newXfs = [], cache = new Map();
     let hadFill = 0;
+    // テーブルの見出しは、テーブルのスタイルで白い文字になっていることがある。薄い色を塗ると読めなくなるので、文字を黒にしたフォントを足す
+    const fontsM = /<fonts\b[^>]*>([\s\S]*?)<\/fonts>/.exec(stylesXml);
+    const fonts = fontsM ? fontsM[1].match(/<font\b[^>]*\/>|<font\b[^>]*>[\s\S]*?<\/font>/g) || [] : [];
+    const newFonts = [], darkFont = new Map();
+    const darkFontFor = id => {
+      if (!fontsM) return null;
+      if (!darkFont.has(id)) {
+        let f = fonts[id] || fonts[0] || '<font/>';
+        const col = '<color rgb="FF000000"/>';
+        if (/<color\b[^>]*\/>/.test(f)) f = f.replace(/<color\b[^>]*\/>/, col);
+        else if (/<sz\b[^>]*\/>/.test(f)) f = f.replace(/<sz\b[^>]*\/>/, '$&' + col);
+        else if (/^<font\b[^>]*\/>$/.test(f)) f = '<font>' + col + '</font>';
+        else f = f.replace(/^<font\b[^>]*>/, '$&' + col);
+        darkFont.set(id, fonts.length + newFonts.length); newFonts.push(f);
+      }
+      return darkFont.get(id);
+    };
     const fillFor = cat => {
       if (fillId[cat] == null) { fillId[cat] = fills.length + newFills.length; newFills.push(`<fill><patternFill patternType="solid"><fgColor rgb="${MARK_CATS[cat].fill}"/><bgColor indexed="64"/></patternFill></fill>`); }
       return fillId[cat];
     };
     return {
       get hadFill() { return hadFill; },
-      style(s, cat) {
+      style(s, cat, dark) {
         const base = s == null ? 0 : +s;
-        const key = base + ':' + cat;
+        const key = base + ':' + cat + (dark ? ':dark' : '');
         if (cache.has(key)) return cache.get(key);
         let xf = xfs[base] || xfs[0] || '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>';
         const old = /\bfillId="(\d+)"/.exec(xf);
@@ -1497,6 +1553,11 @@ const PZ = (() => {
         const fid = fillFor(cat);
         xf = /\bfillId="\d+"/.test(xf) ? xf.replace(/\bfillId="\d+"/, `fillId="${fid}"`) : xf.replace(/^<xf\b/, `<xf fillId="${fid}"`);
         xf = /\bapplyFill="[^"]*"/.test(xf) ? xf.replace(/\bapplyFill="[^"]*"/, 'applyFill="1"') : xf.replace(/^<xf\b/, '<xf applyFill="1"');
+        const dfid = dark ? darkFontFor(+((/\bfontId="(\d+)"/.exec(xf) || [, 0])[1])) : null;
+        if (dfid != null) {
+          xf = /\bfontId="\d+"/.test(xf) ? xf.replace(/\bfontId="\d+"/, `fontId="${dfid}"`) : xf.replace(/^<xf\b/, `<xf fontId="${dfid}"`);
+          xf = /\bapplyFont="[^"]*"/.test(xf) ? xf.replace(/\bapplyFont="[^"]*"/, 'applyFont="1"') : xf.replace(/^<xf\b/, '<xf applyFont="1"');
+        }
         const idx = xfs.length + newXfs.length;
         newXfs.push(xf); cache.set(key, idx);
         return idx;
@@ -1506,6 +1567,7 @@ const PZ = (() => {
       write() {
         if (!newXfs.length) return stylesXml;
         let x = stylesXml;
+        if (newFonts.length) x = x.replace(/<fonts\b([^>]*)>([\s\S]*?)<\/fonts>/, (m, a, inner) => `<fonts${a.replace(/\bcount="\d+"/, `count="${fonts.length + newFonts.length}"`)}>${inner}${newFonts.join('')}</fonts>`);
         x = x.replace(/<fills\b([^>]*)>([\s\S]*?)<\/fills>/, (m, a, inner) => `<fills${a.replace(/\bcount="\d+"/, `count="${fills.length + newFills.length}"`)}>${inner}${newFills.join('')}</fills>`);
         x = x.replace(/<cellXfs\b([^>]*)>([\s\S]*?)<\/cellXfs>/, (m, a, inner) => `<cellXfs${a.replace(/\bcount="\d+"/, `count="${xfs.length + newXfs.length}"`)}>${inner}${newXfs.join('')}</cellXfs>`);
         return x;
@@ -1650,10 +1712,30 @@ const PZ = (() => {
       if (x !== x0) map.set(path, enc(x));
     }
 
+    // テーブルの見出しのセル（色を付けるときに文字を黒にする）
+    const tableHeads = new Map();
+    if (styler) for (const sh of model.sheets) {
+      const pm = /^(.*\/)([^/]+)$/.exec(sh.path);
+      const relsPath = pm && pm[1] + '_rels/' + pm[2] + '.rels';
+      if (!pm || !map.has(relsPath)) continue;
+      const set = new Set();
+      dec(map.get(relsPath)).replace(/<Relationship\b[^>]*>/g, tag => {
+        const a = attrs(tag);
+        const tp = /\/table$/i.test(a.Type || '') ? relsTarget(pm[1], a.Target || '') : '';
+        const t = tp && map.has(tp) ? /<table\b[^>]*>/.exec(dec(map.get(tp))) : null;
+        const ta = t ? attrs(t[0]) : {};
+        const r = ta.headerRowCount === '0' ? null : /^([A-Z]+)(\d+)(?::([A-Z]+)\d+)?$/.exec(ta.ref || '');
+        if (r) for (let c = colToNum(r[1]), e = colToNum(r[3] || r[1]); c <= e; c++) set.add(numToCol(c) + r[2]);
+        return tag;
+      });
+      if (set.size) tableHeads.set(sh.path, set);
+    }
+
     for (const sh of model.sheets) {
       let xml = dec(map.get(sh.path));
       const rows = parseSheet(xml);
       const cfg = sh.columns;
+      const heads = tableHeads.get(sh.path);
       const gcol = cfg.find(c => c.role === 'gender');
       const data = rows.filter(r => r.r > sh.headerRow);
       const getCell = (row, col) => row.cells.find(c => c.col === col);
@@ -1797,6 +1879,8 @@ const PZ = (() => {
           const cell = getCell(row, c.col); if (!cell || cell.newRaw) continue;
           const v = text(row, c.col); if (!String(v).trim()) continue;
           const num = isNumCell(cell);
+          // 番号の列の「合計」などのラベルはそのまま残す（中の名前などは、ほかのセルと同じ扱いで下の処理が置き換える）
+          if (c.role === 'id' && notIdLike(v)) continue;
           if (c.action === 'dummy') {
             if (c.role === 'id') session.noteShortId(v);
             const out = c.role === 'email' ? session.dummyEmail(v) : c.role === 'phone' ? session.dummyPhone(v) : session.dummyId(v);
@@ -1818,6 +1902,7 @@ const PZ = (() => {
         }
         for (const c of cfg.filter(c => c.action === 'clear')) {
           const cell = getCell(row, c.col); if (!cell || cell.newRaw) continue;
+          if (c.role === 'id' && notIdLike(text(row, c.col))) continue;
           if (!['org', 'position', 'date', 'gender', 'none', 'text'].includes(c.role) && !(isBankName(c) && !HAS_DIGIT.test(text(row, c.col)))) { session.noteRemoved(text(row, c.col), c.role); if (c.role === 'full' && text(row, c.col).trim().length < 6) session.noteName(text(row, c.col), 'name', 'full'); }
           if (c.role === 'id') session.noteShortId(text(row, c.col));
           if (clearCell(row, c.col)) report.cleared++;
@@ -1876,7 +1961,7 @@ const PZ = (() => {
           if (!c.newRaw) continue;
           const cc = row.r > sh.headerRow ? cfgByCol.get(c.col) : null;
           const cat = c.markCat || (cc && cc.action !== 'keep' ? colCat(cc) : 'name');
-          c.newRaw = restyleCell(c.newRaw, styler.style(c.s, cat)); report.marked++;
+          c.newRaw = restyleCell(c.newRaw, styler.style(c.s, cat, !!heads && heads.has(c.ref))); report.marked++;
         }
         row.cells.sort((a, b) => a.col - b.col);
         const body = row.cells.map(c => c.newRaw || c.raw).join('');
@@ -1956,7 +2041,9 @@ const PZ = (() => {
       if (x !== x0) map.set(path, enc(x));
     }
     cleanDocProps(map);
-    return { entries: mapToEntries(entries, map), report };
+    dropCalcChain(map);
+    dropSavedPath(map);
+    return { entries: mapToEntries(entries.filter(e => map.has(e.name)), map), report };
   }
 
   // ---------- CSV / TSV ----------
@@ -2137,6 +2224,8 @@ const PZ = (() => {
     const v = nk(value);
     if (!v || col.action === 'keep' || BLANK_WORD.test(v)) return false;
     if (NAME_ROLES.includes(col.role) && isNotPerson(v)) return false; // 「合計」「未定」など
+    if (NAME_ROLES.includes(col.role) && numberOnly(v)) return false;  // 名前の列にある件数などの計算結果（数字だけ）
+    if (col.role === 'id' && notIdLike(v)) return false;               // 番号の列にある「合計」などのラベル
     if (col.action === 'shuffle') return filled < 2;  // 入れ替えた結果が同じ値になるのは普通のこと
     if (col.action === 'month') return false;         // もともと月初の日付
     if (col.action === 'city') return cityOf(v) !== stripSp(v); // もともと市区町村まで
@@ -2711,11 +2800,62 @@ const PZ = (() => {
     return { entries: output, before, after, count, marked, warnings: [...warnings], ranges };
   }
 
+  // フォルダのパス（C:\Users\名前\…、\\サーバー\共有\…、file:///…）らしい文字
+  const LOCAL_TARGET = /^(?:file:|[a-z]:[\\/]|\\\\|\/\/)/i;
+  const PATH_LIKE = /file:\/\/|(?:^|[^A-Za-z0-9])[A-Za-z]:\\{1,2}[^\\\/:*?"<>|\r\n]+\\|(?:^|[^\\\w])\\\\[\w.-]+\\[^\\\s"<>]/;
+  const baseName = p => String(p).split(/[\\/]+/).filter(Boolean).pop() || 'file';
+  // Word 文書に残る「ファイルの場所」を消す。作った人のユーザー名やフォルダ名が入るため。
+  // ・テンプレートの場所（attachedTemplate）と、差し込み印刷のデータファイルの設定は、関連付けごと外す
+  // ・リンクした図などの外部ファイルは、フォルダを消してファイル名だけにする（図の枠は残す）
+  // ・場所が入った文書の変数（docVar）と、フィールドの式の中のフォルダも消す
+  function dropWordPaths(parts) {
+    if (!parts.has('word/document.xml')) return 0;
+    let n = 0;
+    const gone = new Set();
+    const edit = (path, fn) => { const x0 = dec(parts.get(path)), x = fn(x0); if (x !== x0) parts.set(path, enc(x)); };
+    for (const path of [...parts.keys()]) {
+      if (!/^word\/(?:.*\/)?_rels\/[^/]+\.rels$/i.test(path)) continue;
+      const dir = path.replace(/_rels\/[^/]+$/i, '');
+      edit(path, x => x.replace(/<Relationship\b[^>]*?(?:\/>|>\s*<\/Relationship>)/g, tag => {
+        const a = attrs(tag), type = a.Type || '', external = /^external$/i.test(a.TargetMode || '');
+        if (/\/attachedTemplate$/i.test(type)) { n++; return ''; }
+        if (/\/(?:mailMergeSource|mailMergeHeaderSource|recipientData)$/i.test(type)) { if (!external) gone.add(relsTarget(dir, a.Target || '')); return ''; }
+        if (!external || /\/hyperlink$/i.test(type)) return tag;
+        const raw = (/\bTarget="([^"]*)"/.exec(tag) || [, ''])[1];
+        if (!LOCAL_TARGET.test(raw) || !/[\\/]/.test(raw.replace(/^(?:file:)?[\\/]*/i, ''))) return tag;
+        n++; return tag.replace(/\bTarget="[^"]*"/, `Target="${baseName(raw)}"`);
+      }));
+    }
+    for (const path of [...parts.keys()]) {
+      if (/^word\/settings\.xml$/i.test(path)) edit(path, x => x
+        .replace(/<w:attachedTemplate\b[^>]*?(?:\/>|>\s*<\/w:attachedTemplate>)/g, '')
+        .replace(/<w:mailMerge\b[^>]*>[\s\S]*?<\/w:mailMerge>/g, () => { n++; return ''; })
+        .replace(/<w:docVar\b[^>]*?(?:\/>|>\s*<\/w:docVar>)/g, tag => PATH_LIKE.test(attrs(tag)['w:val'] || '') ? (n++, '') : tag)
+        .replace(/<w:docVars\b[^>]*>\s*<\/w:docVars>/g, ''));
+      // フィールドの式（INCLUDEPICTURE "C:\\Users\\…\\図.png" など）：フォルダを消してファイル名だけにする
+      if (!/^word\/[^/]+\.xml$/i.test(path)) continue;
+      const strip = (s, q) => s
+        .replace(new RegExp(q + '((?:file:/+)?(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[^"<>|\\r\\n]*?)' + q, 'g'), (m, p) => { n++; return q + baseName(p) + q; })
+        .replace(/(^|[\s=])((?:file:\/+)?(?:[A-Za-z]:[\\/]|\\\\)[^\s"<>|&]+)/g, (m, pre, p) => { n++; return pre + baseName(p); });
+      edit(path, x => /<w:instrText\b|<w:fldSimple\b/.test(x) ? x
+        .replace(/(<w:instrText\b[^>]*>)([^<]*)(<\/w:instrText>)/g, (m, a, t, b) => PATH_LIKE.test(t) || LOCAL_TARGET.test(t.trim().replace(/^[A-Z]+\s+(?:&quot;|")?/, '')) ? a + strip(strip(t, '"'), '&quot;') + b : m)
+        .replace(/(<w:fldSimple\b[^>]*\bw:instr=")([^"]*)(")/g, (m, a, t, b) => PATH_LIKE.test(t) ? a + strip(t, '&quot;') + b : m) : x);
+    }
+    if (gone.size) {
+      for (const path of gone) { parts.delete(path); parts.delete(path.replace(/([^/]+)$/, '_rels/$1.rels')); }
+      const ct = '[Content_Types].xml';
+      if (parts.has(ct)) edit(ct, x => x.replace(/<Override\b[^>]*?(?:\/>|>\s*<\/Override>)/g, tag => gone.has((attrs(tag).PartName || '').replace(/^\//, '')) ? '' : tag));
+    }
+    return n;
+  }
+
   // Office 共通。表示文字を変換した後で、リンクと文書プロパティを処理する。
   function cleanOfficeParts(entries) {
     const parts = entriesToMap(entries);
     if (parts.size !== entries.length) throw Error('同じ名前の部品が重複しているため、保存できません。');
     const warnings = new Set(), notes = [];
+    const paths = dropWordPaths(parts);
+    if (paths) notes.push('テンプレートやリンク先など、ファイルの場所（フォルダのパス）の記録を ' + paths + ' 件削除しました。');
     const parser = new DOMParser(), writer = new XMLSerializer();
     const decoder = new TextDecoder('utf-8', { fatal: true });
     const props = new Set(['docProps/core.xml', 'docProps/app.xml', 'docProps/custom.xml']);
@@ -2811,7 +2951,11 @@ const PZ = (() => {
     ];
     const names = Array.from(parts.keys());
     for (const [pattern, message] of checks) if (names.some(path => pattern.test(path))) warnings.add(message);
-    return { entries: mapToEntries(entries, parts), warnings: [...warnings], notes };
+    // 消しきれなかったフォルダのパスが残っていれば知らせる（本文に書かれたパス、Excel の外部リンクなど）
+    if (names.some(path => /\.(?:xml|rels|vml)$/i.test(path) && PATH_LIKE.test(dec(parts.get(path))))) {
+      warnings.add('ファイルの場所（C:\\Users\\… のようなフォルダのパス）が残っています。ユーザー名などが含まれていないか確認してください。');
+    }
+    return { entries: mapToEntries(entries.filter(e => parts.has(e.name)), parts), warnings: [...warnings], notes };
   }
 
   return {

@@ -333,12 +333,15 @@ function drawTable(focus='',reset=false){
  $('footnote').textContent=flags?'黄色のセルは自動で置き換えられませんでした。':state.custom?'列ごとに変更した設定を使用中です。':'表示中の範囲を確認してください。未検出の情報が残る場合があります。';
  $('live').textContent=`変更 ${changed}件${headNote}、要確認 ${flags}件。${filtered.length}行を表示中。`;
 }
+// 手直しの入力の誤りは、ブラウザーの吹き出しだけでなく、ダイアログの中にも文字で出す
+function editError(msg){const t=$('edited');t.focus();t.setCustomValidity(msg);if($('editErr'))$('editErr').textContent=msg;t.reportValidity()}
 function edit(btn){
  const [n,j]=btn.dataset.idx.split(',').map(Number),cell=state.stats.rows.find(row=>row.r===n).cells[j],col=activeSheet().columns[j];
  state.edit=cell;
  modal(n+'行目　'+(col.header||col.letter+'列'),`${cell.warn?tip('自動で置き換えられませんでした。変更後の値を入力するか、空欄にしてください。',true):''}
  <div><h3>変更前</h3><p class="read">${esc(cell.before||'（空欄）')}</p></div>
- <label><b>変更後</b><textarea style="width:100%;margin-top:6px;resize:vertical" id="edited" spellcheck="false" autocomplete="off" rows="2">${esc(cell.after)}</textarea></label>
+ <label><b>変更後</b><textarea style="width:100%;margin-top:6px;resize:vertical" id="edited" spellcheck="false" autocomplete="off" rows="2" aria-describedby="editErr">${esc(cell.after)}</textarea></label>
+ <p id="editErr" class="fielderr" role="alert"></p>
  <div class="between wrap"><button class="link" data-a="empty">空欄にする</button>${state.changes.has(cell.id)?'<button class="link" data-a="undo">手入力を取り消す</button>':''}</div>
  <p class="sub">このセルだけに反映します。氏名と読みも確認してください。</p>${end('apply','変更を反映','キャンセル')}`)
 }
@@ -835,8 +838,8 @@ document.addEventListener('click',async e=>{
  case 'empty':$('edited').value='';$('edited').focus();break;
  case 'undo':case 'apply':{
  const c=state.edit;
- if(act==='apply'&&c.warn&&$('edited').value===c.before){$('edited').focus();$('edited').setCustomValidity('変更後の値を入力するか、空欄にしてください。');$('edited').reportValidity();break}
- if(act==='apply'&&(/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test($('edited').value)||$('edited').value.length>32767)){$('edited').setCustomValidity('制御文字を除き、32,767文字以内にしてください。');$('edited').reportValidity();break}
+ if(act==='apply'&&c.warn&&$('edited').value===c.before){$('edited').focus();editError('元の値のままでは保存できません。変更後の値を入力するか、「空欄にする」を選んでください。');break}
+ if(act==='apply'&&(/[\x00-\x08\x0B\x0C\x0E-\x1F]/.test($('edited').value)||$('edited').value.length>32767)){editError('制御文字を除き、32,767文字以内にしてください。');break}
  if(act==='undo')state.changes.delete(c.id);else state.changes.set(c.id,$('edited').value);
  dlg.close();state.before=false;await update('cell'+c.id);showToast(act==='undo'?'手入力を取り消しました':'変更を反映しました');break}
  case 'header':showHeader();break;
@@ -889,7 +892,7 @@ document.addEventListener('click',async e=>{
 document.addEventListener('input',e=>{
  const t=e.target;
  if(t.dataset.fname!==undefined){state.files[Number(t.dataset.fname)].filename=t.value;state.files[Number(t.dataset.fname)].named=true;t.setCustomValidity('')}
- if(t.id==='edited'||t.id==='addName'||t.id==='patName')t.setCustomValidity('');
+ if(t.id==='edited'||t.id==='addName'||t.id==='patName')t.setCustomValidity('');if(t.id==='edited'&&$('editErr'))$('editErr').textContent='';
  if(t.id==='original'&&!state.file?.doc)textUpdate();
 });
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.id==='addName'){e.preventDefault();document.querySelector('[data-a="addName"]').click()}});

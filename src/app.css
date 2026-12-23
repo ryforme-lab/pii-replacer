@@ -245,3 +245,9 @@ td.target{outline:3px solid var(--blue);outline-offset:-3px}
 @media (max-height:720px){.narrow .drop{padding:26px 24px;gap:8px}.narrow{gap:10px}}
 .check.ack{margin-top:8px;font-size:14px}
 .check.flash{outline:3px solid var(--blue);outline-offset:4px;border-radius:4px}
+/* 下に固定した操作の帯に、Tab で移ったリンクやボタンが隠れないようにする */
+html{scroll-padding-bottom:calc(var(--foot) + 28px)}
+/* 高さの低い画面（1366×768 の窓など）：最初の画面を縦スクロールなしで収める */
+@media (max-height:720px) and (min-width:701px){.home{padding-top:22px;padding-bottom:12px}.home>p{margin-top:6px}.choices{margin:22px 0 16px}.choice{min-height:0;padding:20px 18px 20px}.choice b{margin:10px 0 6px}.note{margin-top:20px;padding-top:14px}}
+/* 手直しの入力の誤り */
+.fielderr{margin:0;color:#b3261e;font-size:14px;font-weight:600}.fielderr:empty{display:none}
